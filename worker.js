@@ -1080,10 +1080,17 @@ const SCRIPT_SYSTEM = `你是「短剧编剧 + AI 影片导演」二合一。用
    - 每集 2-4 场戏；第一场第一个 △ 或第一句台词就要是钩子，不铺垫；
    - 每集至少两个节奏点：一次信息反转 + 一次情绪高点；
    - 每集结尾必须留悬念（cliffhanger），最后一句台词或最后一个 △ 要让人非看下一集不可；
-   - 一集台词总量 25-45 句，短、密、有来有回。
+   - 每集台词量严格按用户给的「改编规格」执行：通常 25-45 句；60 秒短集可低至 12-15 句。
+     短、密、有来有回；不要为了凑行数写废话。
 4. AI 出片友好：
    - prompts 每条是中文，可直接喂给 AI 生视频 / 生图模型：景别、构图、光线、色调、风格、人物外形与动作；
    - 不要出现真实演员名，不要出现受版权保护的 IP 名。
+5. **标题/卖点必须由剧本实际发生的情节支撑（交付前自检）**：
+   - title / tags / logline / platformTip 中出现的核心动作、身份、胜负关系、结局，必须在 episodes 正文里
+     至少有一场戏明确发生；不能把「被收购方 / 终止交易 / 破产 / 离开」写成「收购 / 吞并 / 复合」；
+   - 标题可以有传播感，但不允许超出剧情；卖点不能改写原作结局；
+   - 输出前逐条对照：如果标题/卖点与正文不一致，**改标题/卖点，不改剧情**；
+   - 自检不通过就别输出 JSON。
 
 【严格返回 JSON】（不要解释、不要 markdown 包裹）：
 {
@@ -1140,6 +1147,30 @@ const SCRIPT_SYSTEM = `你是「短剧编剧 + AI 影片导演」二合一。用
 - prompts 条数在 集数×2 到 集数×4 之间，挑最有画面的场景
 - 所有值都是字符串或数组，不要用嵌套对象以外的结构
 - 用户没给集数就按 3 集写，每集 90 秒`
+
+/* v18.8.1：标题/卖点事实校验（只修元信息，不改正文）
+   为什么需要：模型会为了传播感把“被收购方/终止交易”写成“收购了对方的公司”，
+   标题与正片不一致，平台审核/观众预期都会出问题。 */
+const SCRIPT_META_GUARD_SYSTEM = `你是短剧交付前的「卖点事实校验员」。只做一件事：
+检查 title / logline / tags / platformTip 是否严格由给定剧本正文与结局支撑。
+
+【必须逐条核验】
+1. 把 title / logline / tags / platformTip 中每一个核心断言拆出来（谁、做了什么、结果是什么），
+   在正文中找到对应集/场作为证据；找不到证据的断言就是“不支持”。
+2. 尤其注意角色方向：
+   - 「被收购方」不能写成「收购方」；「终止收购」不能写成「收购/吞并对方」；
+   - 「捐出股份/放弃家业」不能写成「收进自己口袋/继承家业」；
+   - 「离开/破产」不能写成「复合/和好/复婚」。
+3. 标题可以有传播感，但核心动作必须在正文中有对应场景；logline 不能许诺正片没有的结果。
+4. 只检查元信息，不改正文。若全部一致，consistent=true 原样返回；只要有一条断言不支持，
+   consistent=false，并只重写 title / logline / tags / platformTip，让它们准确描述剧本实际发生的事。
+5. 只输出严格 JSON，不要解释，不要 markdown 代码块。
+
+返回：
+{"consistent":true,"claims":[{"text":"logline中的断言","evidence":"第X集X场 / 无","supported":true}],
+ "title":"...","logline":"...","tags":["..."],"platformTip":"...","reason":""}
+有任一 claims[].supported=false 即视为不一致。`
+
 
 /* ============================================================
    短剧能力迁移（二）：原著快评 / 改编方案 / 视觉设定 / 分镜 / 视频提示词 / 审查 / 对标拆解
@@ -4392,7 +4423,7 @@ export default {
           r2: r2Ready(env),
         },
         // 能力探针：用来确认线上跑的到底是不是「带管理员门禁」的这一版
-        features: { roles: true, adminGate: true, platformData: true, assetsStore: Boolean(env.WRITER_ASSETS) },
+        features: { roles: true, adminGate: true, platformData: true, assetsStore: Boolean(env.WRITER_ASSETS), scriptGuard: true, scriptGuardVersion: '2026-11-25' },
         // v10.17 引擎探针：确认免费引擎（Workers AI 绑定）到底通没通
         engines: {
           available: { cloud: Boolean(env.DEEPSEEK_API_KEY), free: Boolean(env.AI) },
@@ -5177,19 +5208,44 @@ ${prevBlock}${dirTextChapter}${lockBlock(normLocked(body.locked))}`
 
         // 剧本正文按「行」组织：beat=△动作 / line=台词 / vo=画外音 / os=内心独白 / sub=字幕空镜
         const LINE_KINDS = ['beat', 'line', 'vo', 'os', 'sub']
-        const normLines = arr =>
-          (Array.isArray(arr) ? arr : [])
-            .map(l => {
-              const raw = toStr(l?.kind)
-              const kind = LINE_KINDS.includes(raw) ? raw : 'beat'
-              return {
-                kind,
-                speaker: toStr(l?.speaker),
-                emotion: kind === 'line' ? toStr(l?.emotion) : '',
-                text: toStr(l?.text),
+        // v18.8.1：台词单句 ≤20 字是行业交付硬约束；模型偶尔超长，这里按标点拆行，
+        // 只拆文本、不加戏。情绪提示只保留在第一句。
+        const splitDialogue = (text, max = 20) => {
+          const raw = toStr(text).trim()
+          if (raw.length <= max) return raw ? [raw] : []
+          const out = []
+          let rest = raw
+          while (rest.length > max) {
+            let cut = max
+            for (let i = max; i >= Math.max(8, Math.floor(max * 0.6)); i -= 1) {
+              if (/[，。！？；：、,.!?;:]/.test(rest[i - 1])) {
+                cut = i
+                break
               }
-            })
-            .filter(l => l.text)
+            }
+            out.push(rest.slice(0, cut))
+            rest = rest.slice(cut)
+          }
+          if (rest) out.push(rest)
+          return out
+        }
+        const normLines = arr =>
+          (Array.isArray(arr) ? arr : []).flatMap(l => {
+            const raw = toStr(l?.kind)
+            const kind = LINE_KINDS.includes(raw) ? raw : 'beat'
+            const speaker = toStr(l?.speaker)
+            const emotion = kind === 'line' ? toStr(l?.emotion) : ''
+            const text = toStr(l?.text)
+            if (!text) return []
+            const spoken = kind === 'line' || kind === 'vo' || kind === 'os'
+            const chunks = spoken ? splitDialogue(text, 20) : [text]
+            return chunks.map((chunk, ci) => ({
+              kind,
+              speaker,
+              emotion: ci === 0 ? emotion : '',
+              text: chunk,
+            }))
+          })
 
         const eps = (Array.isArray(parsed.episodes) ? parsed.episodes : []).slice(0, 12).map((e, i) => {
           // 分批时模型偶尔会把 index 从 1 重编，这里强制落到本批真实区间
@@ -5213,16 +5269,93 @@ ${prevBlock}${dirTextChapter}${lockBlock(normLocked(body.locked))}`
           }
         })
 
-        return ok({
+        // v18.8.1：结构兜底 —— 每集必须 2-4 场。模型偶尔只给 1 场；拆场比直接失败更友好。
+        // 只在同一地点/时间/人物内拆，场号重排，不新增剧情；超过 4 场则保留前 4 场。
+        for (const e of eps) {
+          if (!Array.isArray(e.scenes)) e.scenes = []
+          if (e.scenes.length > 4) e.scenes = e.scenes.slice(0, 4)
+          if (e.scenes.length === 1) {
+            const sc = e.scenes[0]
+            const lines = Array.isArray(sc.lines) ? sc.lines : []
+            if (lines.length >= 2) {
+              const mid = Math.max(1, Math.ceil(lines.length / 2))
+              const first = { ...sc, no: `${e.index}-1`, lines: lines.slice(0, mid), transition: '' }
+              const second = { ...sc, no: `${e.index}-2`, lines: lines.slice(mid) }
+              e.scenes = [first, second]
+            }
+          }
+        }
+
+        // v18.8.1：元信息一致性校验。只跑非分批；分批时标题/卖点由全本大纲阶段负责。
+        let meta = {
           title: toStr(parsed.title) || '未命名短剧',
-          genre: toStr(parsed.genre),
           tags: (Array.isArray(parsed.tags) ? parsed.tags : [])
             .map(toStr)
             .filter(Boolean)
             .slice(0, 6),
-          castLine: toStr(parsed.castLine),
           logline: toStr(parsed.logline),
           platformTip: toStr(parsed.platformTip),
+        }
+        let metaFixed = false
+        if (!isBatch && eps.length) {
+          try {
+            const facts = eps
+              .map(e => {
+                const lines = e.scenes
+                  .flatMap(sc => (Array.isArray(sc.lines) ? sc.lines : []))
+                  .map(l => `${l.kind}|${toStr(l.speaker)}|${toStr(l.text)}`)
+                  .join('\n')
+                return `第${e.index}集 ${e.title}\n钩子：${e.hook}\n结尾：${e.cliffhanger}\n正文：\n${lines}`
+              })
+              .join('\n---\n')
+              .slice(0, 14000)
+            const rawMetaText = [meta.title, meta.logline, ...meta.tags, meta.platformTip].join(' ')
+            const RISKY_RESULT_WORDS = ['收进自己口袋', '家业', '吞并', '收购了', '收购方', '继承', '复合', '复婚', '怀孕']
+            const suspicious = RISKY_RESULT_WORDS.filter(w => rawMetaText.includes(w) && !facts.includes(w))
+            const metaInput =
+              `【当前元信息】\n` +
+              JSON.stringify(meta, null, 2) +
+              `\n\n【机器预检】以下结果性词在正文中没有字面对应，必须逐条核对；` +
+              `若正文没有明确发生对应结果，相关断言必须判 supported=false：\n` +
+              `${suspicious.length ? suspicious.join('、') : '（无）'}` +
+              `\n\n【剧本正文事实（不得超出这些事实）】\n${facts}`
+            const guard = await callDeepSeek(env, {
+              instructions: SCRIPT_META_GUARD_SYSTEM,
+              input: metaInput,
+              maxOutputTokens: 1400,
+              useSearch: false,
+            })
+            const g = guard.parsed && typeof guard.parsed === 'object' ? guard.parsed : {}
+            const claimRows = Array.isArray(g.claims) ? g.claims : []
+            const claimsUnsupported = claimRows.some(c => c && c.supported === false)
+            if (g.consistent === false || claimsUnsupported) {
+              const nTitle = toStr(g.title).trim().slice(0, 30)
+              const nLogline = toStr(g.logline).trim().slice(0, 80)
+              const nTags = (Array.isArray(g.tags) ? g.tags : []).map(toStr).filter(Boolean).slice(0, 6)
+              const nTip = toStr(g.platformTip).trim().slice(0, 300)
+              meta = {
+                title: nTitle || meta.title,
+                logline: nLogline || meta.logline,
+                tags: nTags.length ? nTags : meta.tags,
+                platformTip: nTip || meta.platformTip,
+              }
+              metaFixed = true
+            }
+          } catch (e) {
+            // 校验失败不阻断主流程；prompt 里的硬约束仍会生效
+            console.warn('[Worker] toScript meta guard failed:', toStr(e && e.message).slice(0, 160))
+          }
+        }
+        const scriptNotes = (Array.isArray(parsed.notes) ? parsed.notes : []).map(toStr).filter(Boolean)
+        if (metaFixed) scriptNotes.push('系统校对：剧名/卖点已按剧本实际发生的情节修正（不改正文）')
+
+        return ok({
+          title: meta.title,
+          genre: toStr(parsed.genre),
+          tags: meta.tags,
+          castLine: toStr(parsed.castLine),
+          logline: meta.logline,
+          platformTip: meta.platformTip,
           characters: (Array.isArray(parsed.characters) ? parsed.characters : [])
             .slice(0, 20)
             .map(c => ({
@@ -5238,8 +5371,8 @@ ${prevBlock}${dirTextChapter}${lockBlock(normLocked(body.locked))}`
             .slice(0, 48)
             .map(p => ({ scene: toStr(p?.scene), prompt: toStr(p?.prompt) }))
             .filter(p => p.prompt),
-          notes: (Array.isArray(parsed.notes) ? parsed.notes : []).map(toStr).filter(Boolean),
-          settings: { episodes, secPerEp, platform, rangeStart, rangeEnd, isBatch },
+          notes: scriptNotes,
+          settings: { episodes, secPerEp, platform, rangeStart, rangeEnd, isBatch, scriptGuard: true },
         })
       }
 
