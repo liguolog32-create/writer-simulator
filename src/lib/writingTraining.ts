@@ -17,6 +17,7 @@ import {
   DEFAULT_DIMENSION_WEIGHTS,
   type DimensionWeights,
 } from './writingOptimization'
+import { splitParagraphs } from './storyMetrics'
 
 export interface TextMetrics {
   charCount: number
@@ -116,7 +117,7 @@ export function analyzeText(text: string): TextMetrics {
   const fourCharMatches = clean.match(FOUR_CHAR_IDIOM) || []
   const fourCharIdiomRatio = fourCharMatches.length / sentenceCount
 
-  const paragraphs = clean.split(/\n{2,}/).map(p => p.trim()).filter(Boolean)
+  const paragraphs = splitParagraphs(clean)
   const paragraphCount = paragraphs.length || 1
   const avgParagraphLen = charCount / paragraphCount
 
@@ -200,9 +201,7 @@ function scorePassage(text: string, m: TextMetrics): number {
 /** 把一段文本打分并匹配最合适的维度 */
 export function extractCases(text: string, limitPerDim = 2): WritingCase[] {
   const m = analyzeText(text)
-  const paragraphs = text
-    .split(/\n{2,}/)
-    .map(p => p.trim())
+  const paragraphs = splitParagraphs(text)
     .filter(p => p.length >= 20 && p.length <= 200)
   const buckets: Record<string, { text: string; score: number }[]> = {}
   for (const p of paragraphs) {

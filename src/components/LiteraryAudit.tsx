@@ -1,10 +1,20 @@
 import { useMemo, useState } from 'react'
 import { useApp } from '../store/AppContext'
+import {
+  measureStoryText, storyBaseline, bandOf, approxPercentile,
+  analyzeHooks, emptyHook, HOOK_NAMES, HOOK_TYPES,
+  R0_METRIC_KEYS, OPENING_METRIC_KEYS,
+  type StoryMetrics, type Band, type HookRow, type HookType,
+} from '../lib/storyMetrics'
 
 /* ============================================================
-   文学审读 · 评判流程模板 v1.0
-   源自《后台（全本）》575 页全书审读沉淀：
-   01 版本契约 → 02 R1 因果结构 → 03 R2 读者体验 → 04 R3 表达诊断 → 05 综合判定
+   文学审读 · 评判流程模板 v1.1
+   源自《后台（全本）》575 页全书审读沉淀；v1.1 用 169 本拆书语料重校
+   R2 / R3 检查项，并新增 RH/TR/EM 文学机制卡 + 可替换/不可照搬双栏。
+
+   口径提醒：R0 的绝对阈值来自单本《后台》（对白 52.8%、短段 91%），
+   在 169 本女频长篇里对白≥45% 命中 0/169、单句成段≥80% 命中 1/169。
+   因此 R0 现只作参考，不得据此直接判负；文学判断以机制卡 + 证据为准。
    本组件自带样式，不依赖全局 CSS 改动。
    ============================================================ */
 
@@ -19,6 +29,13 @@ const FLOW_STEPS: Array<{ no: string; name: string; sub: string; desc: string; c
     sub: '先说清「评的是哪一版」',
     desc: '版本来源 · 字数范围 · 完结状态 · 体裁预期 · 判定口径',
     color: '#b3a8f5',
+  },
+  {
+    no: '01B',
+    name: '开篇体检（黄金三章）',
+    sub: '读者会不会留下',
+    desc: '首章字数 · 首段字数 · 首冲突字位 · 激标密度 · 四类开篇范式与风险',
+    color: '#c6a6f0',
   },
   {
     no: '02',
@@ -36,9 +53,9 @@ const FLOW_STEPS: Array<{ no: string; name: string; sub: string; desc: string; c
   },
   {
     no: '04',
-    name: 'R2 读者体验模拟',
+    name: 'R2 读者体验与钩子密度',
     sub: '读者会不会往下读',
-    desc: '续读点 · 跳读点 · 困惑点 · 不信点 · 情绪兑现',
+    desc: '七型钩子登记 · 密度与配比 · 十等分曲线 · 中段塌检测 · 情绪兑现',
     color: '#8ab4f8',
   },
   {
@@ -52,7 +69,7 @@ const FLOW_STEPS: Array<{ no: string; name: string; sub: string; desc: string; c
     no: '06',
     name: '综合判定与修订顺序',
     sub: '给结论，不给空话',
-    desc: '通过 / 有条件通过 / 不通过 · 问题分级 · 保护原稿清单',
+    desc: '分位依据 · 通过 / 有条件通过 / 不通过 · 文学长板 · 保护原稿双栏',
     color: '#e8c878',
   },
 ]
@@ -87,31 +104,74 @@ const CHECK_GROUPS: Array<{ key: StageKey; title: string; hint: string; items: s
   },
   {
     key: 'r2',
-    title: 'R2 · 读者体验模拟',
-    hint: '用「第一遍读」的状态走一遍，记录身体反应，不替作者辩护。',
+    title: 'R2 · 读者体验与情绪机制',
+    hint: '按 TR/RH 字段逐章追问，不替作者辩护。钩子看密度与类型配比，不要求「每章都有」。',
     items: [
-      '续读点：每章结尾是否有明确悬念或情绪钩',
-      '跳读点：哪些段落会被略过（解释性旁白、重复复盘、过细流程）',
-      '困惑点：动机 / 身份 / 关系是否要二次回想才明白',
-      '不信点：哪些桥段超出人物能力或行业常识，令人出戏',
-      '情绪兑现：铺垫的情绪是否在关键场景释放，还是被解释掉',
+      '续读点（RH）：铺垫层 → 释放层 → 反应层 → 衔接层/新钩子，四层是否闭环；强度有没有递进',
+      '目标读者情绪（TR）：能否一句话说清这一章要给哪种情绪（心疼/优越感/暖/无力）；说不清就是过场章',
+      '触发 → 爆发 → 余波：三段是否齐全；余波有没有被解释旁白吃掉',
+      '最强情绪处的字数：是不是反而最少（一次动作、一句对白）；补写解释会削弱余味',
+      '复现提示：这个情绪机制能否换物件/换场景复现，还是只能靠同一桥段反复',
+      '同构危机检测：连续三章危机是否用同一方式解决；中段有没有纯积累期（章名连续同类）',
+      '钩子密度：169 本有推进钩子中位 38.4%、最高 67.2%。用密度 + 七型配比判断，不用「每章必有」',
     ],
   },
   {
     key: 'r3',
-    title: 'R3 · 表达诊断',
-    hint: '抽样统计高频句式，再回到具体段落判断「这句话只属于这个人吗」。',
+    title: 'R3 · 表达与笔法',
+    hint: '先给正面目标，再挑毛病。169 本中位：段长 32 字、单句成段 44.4%、激标 5.8‰、对白 21.2%。',
     items: [
-      '声纹：主要人物对白能否盲辨；是否存在互换也成立的「通用腔」',
-      '重复问答：以「为什么 / 嗯 / 我知道 / 没有说话 / 看了很久」起句的模板频率',
-      '格言化：人物是否都在说金句而不是说人话',
-      '解释旁白：是否用叙述替代了动作与场景',
-      '意象系统：核心意象是否贯穿全书并在结尾收束',
+      '正面目标：每章至少一处「空间—时间—感官」落点（房间什么样、几点、什么气味）',
+      '段落节奏：段长中位 32 字＝两三短句成段；不必强行一句一空行（本批单句成段中位仅 44.4%）',
+      '情绪由物件与动作承担：删掉叙述者的解释后，读者仍能看出人物在想什么',
+      '声纹盲辨：抹掉人名后，主要人物对白仍能分清是谁说的；不存在互换也成立的「通用腔」',
+      '意象收束：核心物件在结尾是否回收；中途有没有被悄悄替换',
+      '激标克制：！+？中位 5.8/千字，情绪靠细节与留白而非标点堆砌',
+      '对白占比：本批中位 21.2%（20–28% 安全区）。别拿《后台》单本的 45% 阈值套女频长篇',
+      '重复句式：以「为什么 / 嗯 / 我知道 / 没有说话 / 看了很久」起句的模板频率',
     ],
   },
 ]
 
 const LEVEL_ORDER: Level[] = ['阻断', '重大', '一般']
+
+/** 文学机制卡：字段直接对齐拆书语料的 RH / TR / EM，编号为书内编号，不跨书唯一 */
+type MechLayer = 'RH' | 'TR' | 'EM'
+interface Mechanism {
+  id: string
+  layer: MechLayer
+  name: string
+  place: string
+  chain: string
+  replaceable: string
+  locked: string
+  evidence: string
+}
+
+const mechFieldLabel = (layer: MechLayer) =>
+  layer === 'RH' ? '循环链（铺垫→释放→反应→新钩子）'
+    : layer === 'TR' ? '情绪链（触发→爆发→余波）'
+      : '情绪链（读者想看什么→戏剧单元）'
+
+const OPENING_PATTERNS = [
+  { key: '交易开局', desc: '反常生意开局，动机在讨价还价里显形', risk: '主角动机须功利明确' },
+  { key: '悲恸开局', desc: '先给最重情绪，再给时间/身份反转', risk: '重生类适用，忌情绪无落点' },
+  { key: '处境开局', desc: '日常场景里长出反常，慢开篇是投资', risk: '日常场景本身要有趣' },
+  { key: '长章爆点', desc: '超长首章铺满，爆点压到最后一行', risk: '完读率风险极高，不宜当通用范式' },
+  { key: '未分类', desc: '尚未判断', risk: '' },
+] as const
+type OpeningPattern = typeof OPENING_PATTERNS[number]['key']
+
+const emptyMechanism = (): Mechanism => ({
+  id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  layer: 'EM',
+  name: '',
+  place: '',
+  chain: '',
+  replaceable: '',
+  locked: '',
+  evidence: '',
+})
 
 interface Issue {
   id: string
@@ -138,12 +198,20 @@ const SAMPLE: {
   version: string
   contract: string
   r0: string
+  openingPattern: OpeningPattern
+  openingNote: string
   r1: string
   r2: string
   r3: string
+  hookTotal: number
+  hooks: HookRow[]
   issues: Issue[]
+  mechanisms: Mechanism[]
   verdict: Verdict
-  protect: string
+  verdictRationale: string
+  strength: string
+  protectReplaceable: string
+  protectLocked: string
   priority: string
 } = {
   work: '后台（全本）',
@@ -152,10 +220,21 @@ const SAMPLE: {
     '体裁：直播电商行业现实主义 + 婚姻伦理。判定口径：全书级连续性与账目硬伤为零方可通过；仅作文本编辑判断，不涉及出版/市场价值。',
   r0:
     '实测：对白占比 52.8%（卷一 49.7% → 卷四 61.1%，越往后越靠对话推进）；短段（≤25 字）占比 91.0%，全书平均段长 11.7 字，每章约 182 段。诊断：问题不在「对话太多」（52.8% 在网文里属正常区间），而在「段落碎」——几乎没有长段落承载场景与动作，读感像聊天记录。修法不是删对话，而是把连续短段串合并、在长段落里补回空间 / 时间 / 物件与身体动作。',
+  openingPattern: '处境开局' as OpeningPattern,
+  openingNote: '机房夜里的异常信号从日常工作里长出来，属处境开局；反常本身有趣，成立。风险不在开篇，在首章篇幅超过本批 p75。',
   r1:
     '主线「起号—登顶—退位—结账」完整，人物目标与代价链清楚。终审不通过的根因是全书级连续性：补量时间与总量冲突、江野履历重置、离婚状态冲突、对赌与和解金额（2000 万 / 2400 万）冲突、核心经营数字冲突、监控与电梯细节矛盾。',
   r2:
     '开篇机房与首次补量是强续读点；女儿的画、听证会「不后悔做，后悔留了记录」是情绪兑现点。中后段多次危机同构复现，读者会跳读；解释性旁白提前说破动机，削弱结尾余味。',
+  hookTotal: 100,
+  hooks: [
+    { id: 'h0', chapter: 1, type: 'I', level: 3 },
+    { id: 'h1', chapter: 6, type: 'C', level: 3 },
+    { id: 'h2', chapter: 28, type: 'S', level: 2 },
+    { id: 'h3', chapter: 52, type: 'E', level: 3 },
+    { id: 'h4', chapter: 74, type: 'V', level: 2 },
+    { id: 'h5', chapter: 92, type: 'E', level: 3 },
+  ] as HookRow[],
   r3:
     '高度模板化：抽样统计「没有说话」约 234 处、「嗯。」约 466 处、「我知道。」约 201 处、「为什么」起句约 207 处、「看了很久」约 57 处。主要人物声纹互相置换仍成立，需做声纹精修。',
   issues: [
@@ -214,8 +293,30 @@ const SAMPLE: {
       fix: '按人物重写声纹卡，删解释旁白，保留必要停顿',
     },
   ],
-  verdict: '不通过',
-  protect:
+  mechanisms: [
+    {
+      id: 'm0', layer: 'TR', name: '听证中的「不后悔做，后悔留了记录」',
+      place: '听证会',
+      chain: '对质加压 → 「不后悔做，后悔留了记录」 → 余波待回到原文补（不要把结论解释出来）',
+      replaceable: '对质场合、追问者身份、被追问的具体事项',
+      locked: '这句台词的措辞与它出现的位置（全书的情绪兑现点）',
+      evidence: '📖 全书审读示例',
+    },
+    {
+      id: 'm1', layer: 'EM', name: 'U 盘白痕 / 手部意象 → 结尾露脸',
+      place: '开篇至结尾',
+      chain: '物件反复出现 → 读者形成隐性预期 → 结尾「三十公分」露脸收束 → 前后台换位',
+      replaceable: '道具载体（U盘→其他物证）、露脸的距离数值、出现频次',
+      locked: '「三十公分」这个具体数字、白痕与手部的绑定关系、前后台换位结构',
+      evidence: '📖 全书审读示例',
+    },
+  ],
+  verdict: '不通过' as Verdict,
+  verdictRationale: '分位依据：R0 对白 52.8% 远超本批 p90（31.0%），短段 91.0% 亦属罕见——属题材差异，作黄区提示而非判负。决定结论的是 R1 的 3 项阻断级全书连续性硬伤，按规则直接「不通过」。',
+  strength: '把物件（U 盘白痕 / 手）与人物处境绑定，在结尾用一次露脸同时完成兑现与换位——这是全书最不可复制的一处。',
+  protectReplaceable:
+    '危机实现方式、场景细节、对话措辞、章节切分、道具载体与出现频次——这些可以改；改动前先确认不破坏上方机制卡的「情绪链」。',
+  protectLocked:
     '开篇机房；首次补量；听证中「不后悔做，后悔留了记录」；女儿的画；结尾「三十公分」露脸与前后台换位；U 盘白痕与手部意象。以上场景只做连续性对齐，不重写。',
   priority:
     'P0 建唯一年表 / 时间线 / 关系状态表 / 财务总账 / 场景道具表 → P1 合并重复危机、清理解释旁白 → P2 声纹精修与结尾余味回收。',
@@ -242,12 +343,24 @@ export function LiteraryAudit() {
   const [contract, setContract] = useState('')
   const [checks, setChecks] = useState<Record<string, boolean>>({})
   const [r0, setR0] = useState('')
+  const [openingPattern, setOpeningPattern] = useState<OpeningPattern>('未分类')
+  const [openingNote, setOpeningNote] = useState('')
+  const [hookTotal, setHookTotal] = useState(0)
+  const [hooks, setHooks] = useState<HookRow[]>([])
+  const [sampleText, setSampleText] = useState('')
+  const [measured, setMeasured] = useState<StoryMetrics | null>(null)
+  const [measureNote, setMeasureNote] = useState('')
+  const [genrePick, setGenrePick] = useState('all')
   const [r1, setR1] = useState('')
   const [r2, setR2] = useState('')
   const [r3, setR3] = useState('')
   const [issues, setIssues] = useState<Issue[]>([])
+  const [mechanisms, setMechanisms] = useState<Mechanism[]>([])
   const [verdict, setVerdict] = useState<Verdict>('不通过')
-  const [protect, setProtect] = useState('')
+  const [verdictRationale, setVerdictRationale] = useState('')
+  const [strength, setStrength] = useState('')
+  const [protectReplaceable, setProtectReplaceable] = useState('')
+  const [protectLocked, setProtectLocked] = useState('')
   const [priority, setPriority] = useState('')
   const [report, setReport] = useState('')
   const [copied, setCopied] = useState(false)
@@ -281,12 +394,20 @@ export function LiteraryAudit() {
     setVersion(SAMPLE.version)
     setContract(SAMPLE.contract)
     setR0(SAMPLE.r0)
+    setOpeningPattern(SAMPLE.openingPattern)
+    setOpeningNote(SAMPLE.openingNote)
     setR1(SAMPLE.r1)
     setR2(SAMPLE.r2)
     setR3(SAMPLE.r3)
+    setHookTotal(SAMPLE.hookTotal)
+    setHooks(SAMPLE.hooks.map(h => ({ ...h })))
     setIssues(SAMPLE.issues.map(i => ({ ...i })))
+    setMechanisms(SAMPLE.mechanisms.map(m => ({ ...m })))
     setVerdict(SAMPLE.verdict)
-    setProtect(SAMPLE.protect)
+    setVerdictRationale(SAMPLE.verdictRationale)
+    setStrength(SAMPLE.strength)
+    setProtectReplaceable(SAMPLE.protectReplaceable)
+    setProtectLocked(SAMPLE.protectLocked)
     setPriority(SAMPLE.priority)
     setChecks({})
     setReport('')
@@ -298,18 +419,88 @@ export function LiteraryAudit() {
     setContract('')
     setChecks({})
     setR0('')
+    setOpeningPattern('未分类')
+    setOpeningNote('')
     setR1('')
     setR2('')
     setR3('')
+    setHookTotal(0)
+    setHooks([])
     setIssues([])
+    setMechanisms([])
     setVerdict('不通过')
-    setProtect('')
+    setVerdictRationale('')
+    setStrength('')
+    setProtectReplaceable('')
+    setProtectLocked('')
     setPriority('')
     setReport('')
   }
 
   const updateIssue = (id: string, patch: Partial<Issue>) =>
     setIssues(prev => prev.map(i => (i.id === id ? { ...i, ...patch } : i)))
+
+  const updateMechanism = (id: string, patch: Partial<Mechanism>) =>
+    setMechanisms(prev => prev.map(m => (m.id === id ? { ...m, ...patch } : m)))
+
+  const pickedBaseline = genrePick !== 'all' && storyBaseline.byGenre[genrePick]
+    ? storyBaseline.byGenre[genrePick].metrics
+    : storyBaseline.metrics
+
+  const runMeasure = () => {
+    if (!sampleText.trim()) {
+      setMeasureNote('请先粘贴一段正文再实测。')
+      return
+    }
+    const m = measureStoryText(sampleText)
+    setMeasured(m)
+    setMeasureNote(
+      m.paragraphCount < 3
+        ? `只识别到 ${m.paragraphCount} 段（共 ${m.chars} 字）。网文按单换行分段；若你粘贴的是硬换行排版，请改贴原文。`
+        : `已实测 ${m.chars} 字 / ${m.paragraphCount} 段。单章对全书基线只作粗参考。`,
+    )
+  }
+
+  const bandColor = (b: Band) =>
+    b === '绿区' ? '#5dcaa5' : b === '黄区' ? '#e8c878' : '#f09595'
+
+  const measureRows = (keys: readonly (keyof StoryMetrics)[]) => keys.map(key => {
+    const meta = pickedBaseline[key as string]
+    const value = measured ? measured[key] : 0
+    return { key, meta, value, band: meta ? bandOf(value, meta) : '红区' as Band }
+  }).filter(r => r.meta && measured)
+
+  const hookStats = useMemo(() => analyzeHooks(hooks, hookTotal), [hooks, hookTotal])
+  const updateHook = (id: string, patch: Partial<HookRow>) =>
+    setHooks(prev => prev.map(h => (h.id === id ? { ...h, ...patch } : h)))
+
+  /** 分位制判定建议：R1 阻断优先；其余按实测分位带与问题分级给建议，不替代人工结论 */
+  const suggestVerdict = () => {
+    const rows = measureRows([...R0_METRIC_KEYS, ...OPENING_METRIC_KEYS])
+    const red = rows.filter(r => r.band === '红区')
+    const yellow = rows.filter(r => r.band === '黄区')
+    const blocks = issues.filter(i => i.level === '阻断').length
+    const majors = issues.filter(i => i.level === '重大').length
+    const hookRows = hooks.length && hookTotal > 0
+      ? ([['hookAny', hookStats.anyRate], ['hookStrong', hookStats.strongRate]] as const)
+        .map(([k, v]) => ({ k, v, meta: pickedBaseline[k] })).filter(r => r.meta)
+      : []
+    const hookRed = hookRows.filter(r => r.meta && bandOf(r.v, r.meta) === '红区')
+
+    const next: Verdict = blocks > 0 ? '不通过'
+      : (red.length > 0 || yellow.length >= 2 || majors >= 2) ? '有条件通过' : '通过'
+    const bits: string[] = []
+    bits.push(`对标 ${genrePick === 'all' ? `全批 ${storyBaseline.books} 本` : genrePick}：`)
+    bits.push(`实测 ${rows.length} 项中红区 ${red.length} 项、黄区 ${yellow.length} 项`)
+    if (red.length) bits.push(`红区为 ${red.map(r => r.meta.label).join('、')}（罕见值需人工判断，不直接判负）`)
+    if (hookRows.length) bits.push(`钩子密度 有钩 ${hookStats.anyRate}% / 强钩 ${hookStats.strongRate}%${hookRed.length ? '（罕见，见 R2）' : ''}`)
+    bits.push(`问题分级：阻断 ${blocks}、重大 ${majors}`)
+    bits.push(blocks > 0 ? '→ 存在阻断级硬伤，按规则判定「不通过」'
+      : next === '有条件通过' ? '→ 按规则建议「有条件通过」，先处理黄/红区项'
+        : '→ 无明显硬伤，建议「通过」；仍须确认文学长板已写明')
+    setVerdict(next)
+    setVerdictRationale(bits.join('；') + '。')
+  }
 
   const generate = () => {
     const lines: string[] = []
@@ -320,16 +511,49 @@ export function LiteraryAudit() {
     lines.push(`- 阅读契约：${contract.trim() || '（未填写）'}`)
     lines.push(`- 检查项完成：${checkedCount} / ${totalChecks}`)
     lines.push('')
+    lines.push('## 01B 开篇体检（黄金三章）')
+    lines.push(`- 开篇范式：${openingPattern}${openingPattern === '长章爆点' ? '（⚠ 完读率风险极高，不宜当通用范式）' : ''}`)
+    lines.push(`- 开篇结论：${openingNote.trim() || '（未填写）'}`)
+    if (measured) {
+      lines.push('')
+      lines.push('| 开篇指标 | 实测 | 本批 p50 | 估算分位 | 分位带 |')
+      lines.push('|---|---:|---:|---:|---|')
+      for (const r of measureRows(OPENING_METRIC_KEYS)) {
+        const u = r.meta.unit === '/千字' ? '' : r.meta.unit
+        lines.push(`| ${r.meta.label} | ${r.value}${u} | ${r.meta.p50}${u} | 约 p${approxPercentile(r.value, r.meta)} | ${r.band} |`)
+      }
+      lines.push('')
+      lines.push('> 首冲突字位越靠前越快；分位低不是缺点。激标密度超过 p90 多见于强冲突古言。')
+    }
+    lines.push('')
     lines.push('## 02 R0 · 叙事构成与节奏')
     lines.push(r0.trim() || '（未填写）')
+    if (measured) {
+      lines.push('')
+      lines.push(`#### R0 自动实测（对标 ${genrePick === 'all' ? `全批 ${storyBaseline.books} 本` : genrePick}；单章对全书中位仅作粗参考）`)
+      lines.push('| 指标 | 实测 | 本批 p50 | 估算分位 | 分位带 |')
+      lines.push('|---|---:|---:|---:|---|')
+      for (const r of measureRows(R0_METRIC_KEYS)) {
+        lines.push(`| ${r.meta.label} | ${r.value}${r.meta.unit === '/千字' ? '' : r.meta.unit} | ${r.meta.p50}${r.meta.unit === '/千字' ? '' : r.meta.unit} | 约 p${approxPercentile(r.value, r.meta)} | ${r.band} |`)
+      }
+      lines.push('')
+      lines.push('> 分位只表示在本批样本中的位置，不等于好坏；对白/段长等全书基线用单章对比只作粗参考。钩子在 04 节单独登记。')
+    }
     lines.push('')
     lines.push('## 03 R1 · 因果与结构')
     lines.push(r1.trim() || '（未填写）')
     lines.push('')
-    lines.push('## 04 R2 · 读者体验模拟')
+    lines.push('## 04 R2 · 读者体验与情绪机制')
     lines.push(r2.trim() || '（未填写）')
+    if (hookTotal > 0) {
+      lines.push('')
+      lines.push(`#### 七型钩子密度实测（全书 ${hookTotal} 章；登记 ${hooks.length} 处）`)
+      lines.push(`- 有推进钩子（≥2 级）：${hookStats.anyRate}%（本批 p50 ${pickedBaseline.hookAny?.p50 ?? '—'}%）；强钩子（3 级）：${hookStats.strongRate}%（本批 p50 ${pickedBaseline.hookStrong?.p50 ?? '—'}%）`)
+      lines.push(`- 类型配比：${HOOK_TYPES.map(t => `${t} ${HOOK_NAMES[t]} ${hookStats.counts[t]}`).join(' / ')}`)
+      lines.push(`- 十等分钩子曲线：[${hookStats.curve.join(', ')}]${hookStats.enough ? (hookStats.sag ? ' ⚠ 两头高、中段塌（40–50% 为谷）' : '（未检出中段塌）') : '（样本不足 12 处，曲线只作展示）'}`)
+    }
     lines.push('')
-    lines.push('## 05 R3 · 表达诊断')
+    lines.push('## 05 R3 · 表达与笔法')
     lines.push(r3.trim() || '（未填写）')
     lines.push('')
     lines.push('## 06 问题清单（按级别排序）')
@@ -349,11 +573,32 @@ export function LiteraryAudit() {
       })
     }
     lines.push('')
+    lines.push('## 07 文学机制卡（RH / TR / EM）')
+    if (!mechanisms.length) {
+      lines.push('（暂无记录。机制卡的「复现提示/可替换项」是迁移假设，不是原文事实。）')
+    } else {
+      mechanisms.forEach((m, idx) => {
+        lines.push('')
+        lines.push(`### ${idx + 1}. [${m.layer}] ${m.name || '（未命名机制）'}`)
+        lines.push(`- 位置：${m.place || '（未填写）'}`)
+        lines.push(`- ${mechFieldLabel(m.layer)}：${m.chain || '（未填写）'}`)
+        lines.push(`- 可替换项：${m.replaceable || '（未填写）'}`)
+        lines.push(`- 不可照搬：${m.locked || '（未填写）'}`)
+        lines.push(`- 证据：${m.evidence || '（未填写）'}`)
+      })
+    }
+    lines.push('')
     lines.push('## 综合判定')
     lines.push(`**${verdict}**`)
     lines.push('')
+    lines.push(`- 分位依据：${verdictRationale.trim() || '（未生成；可点「按分位生成判定建议」）'}`)
+    lines.push('')
+    lines.push('## 本书文学长板（不可被修订抹掉）')
+    lines.push(strength.trim() || '（未填写）')
+    lines.push('')
     lines.push('## 保护原稿清单')
-    lines.push(protect.trim() || '（未填写）')
+    lines.push(`- 可替换项：${protectReplaceable.trim() || '（未填写）'}`)
+    lines.push(`- 不可照搬：${protectLocked.trim() || '（未填写）'}`)
     lines.push('')
     lines.push('## 修订顺序')
     lines.push(priority.trim() || '（未填写）')
@@ -410,7 +655,8 @@ export function LiteraryAudit() {
           ))}
         </div>
         <p className="la-note">
-          判定规则：R0 失衡（段落碎到没有长段落 / 对白占比超 60%）→ 至少「有条件通过」，先补场景与动作；R1 不过（存在全书级连续性硬伤）→ 直接「不通过」，先修账目与时间线；R1 过而 R0/R2/R3 有局部问题 → 「有条件通过」；四层均无明显硬伤 → 「通过」。
+          判定规则：R1 不过（存在全书级连续性硬伤）→ 直接「不通过」，先修账目与时间线；R1 过而 R0/R2/R3 有局部问题 → 「有条件通过」；四层均无明显硬伤且文学长板明确 → 「通过」。
+          R0 的对白 / 短段阈值源自单本《后台》，在 169 本女频长篇上对白 ≥45% 命中 0/169，现只作参考、**不得单独据此判负**；R2 看钩子密度与七型配比，不要求「每章都有」。
         </p>
       </section>
 
@@ -463,6 +709,116 @@ export function LiteraryAudit() {
           <span>阅读契约（体裁预期 + 判定口径）</span>
           <textarea rows={3} value={contract} onChange={e => setContract(e.target.value)} placeholder="这次评审按什么标准、什么版本、什么范围；哪些不在评价范围内" />
         </label>
+        <div className="la-verdict-row">
+          <button className="la-btn ghost" onClick={suggestVerdict}>按分位生成判定建议</button>
+          <span className="la-hint-sm">规则：R1 有阻断级硬伤直接不通过；否则红区 ≥1 / 黄区 ≥2 / 重大 ≥2 建议有条件通过；其余建议通过。分位只描述常见程度，人工结论优先。</span>
+        </div>
+        <label className="la-field">
+          <span>分位依据（写入报告，可手动改）</span>
+          <textarea rows={3} value={verdictRationale} onChange={e => setVerdictRationale(e.target.value)} placeholder="点上方按钮自动生成；也可手写判定依据" />
+        </label>
+      </section>
+
+      <section className="la-section">
+        <h2 className="la-h2"><span className="la-h2-no">01B</span>开篇体检（黄金三章）</h2>
+        <p className="la-section-note">
+          先判断范式是否适配题材，再看数值。交易 / 悲恸 / 处境 / 长章爆点四种范式来自 169 本归纳；
+          长章爆点（首章 5,000 字以上、爆点压到最后一行）完读率风险极高，不宜当通用范式推荐。
+        </p>
+        <div className="la-grid2">
+          <label className="la-field">
+            <span>开篇范式</span>
+            <select value={openingPattern} onChange={e => setOpeningPattern(e.target.value as OpeningPattern)}>
+              {OPENING_PATTERNS.map(p => <option key={p.key} value={p.key}>{p.key}</option>)}
+            </select>
+          </label>
+          <div className="la-field">
+            <span>&nbsp;</span>
+            <span className="la-hint-sm">{OPENING_PATTERNS.find(p => p.key === openingPattern)?.desc}｜风险：{OPENING_PATTERNS.find(p => p.key === openingPattern)?.risk || '—'}</span>
+          </div>
+        </div>
+        <label className="la-field">
+          <span>开篇结论</span>
+          <textarea rows={3} value={openingNote} onChange={e => setOpeningNote(e.target.value)} placeholder="反常从哪里长出来？首章末给读者的是什么承诺？" />
+        </label>
+        {measured && (
+          <div className="la-metrics">
+            <table className="la-metrics-table">
+              <thead><tr><th>开篇指标</th><th>实测</th><th>本批 p50</th><th>估算分位</th><th>分位带</th><th>口径</th></tr></thead>
+              <tbody>
+                {measureRows(OPENING_METRIC_KEYS).map(r => (
+                  <tr key={r.key}>
+                    <td>{r.meta.label}</td>
+                    <td>{r.value}<span className="la-unit">{r.meta.unit === '/千字' ? '' : r.meta.unit}</span></td>
+                    <td>{r.meta.p50}<span className="la-unit">{r.meta.unit === '/千字' ? '' : r.meta.unit}</span></td>
+                    <td>约 p{approxPercentile(r.value, r.meta)}</td>
+                    <td style={{ color: bandColor(r.band), fontWeight: 700 }}>{r.band}</td>
+                    <td className="la-metric-def">{r.meta.definition}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="la-note">首冲突字位越靠前越快，落在 p10 不是缺点；本批 98.8% 的书第 1 章内就给冲突。激标超过 p90 多见于强冲突古言。</p>
+          </div>
+        )}
+        {!measured && <p className="la-hint-sm">在下方 02A 粘贴第 1 章正文并实测后，此处自动显示开篇数值对标。</p>}
+      </section>
+
+      <section className="la-section">
+        <h2 className="la-h2"><span className="la-h2-no">02A</span>R0 自动实测与分位对标</h2>
+        <p className="la-section-note">
+          粘贴第 1 章正文，脚本按拆文库口径实测并与 {storyBaseline.books} 本基线对标。
+          对白 / 段长 / 单句成段 / ≤50 字段的基线是「全书逐章中位」，单章对比只作粗参考；
+          首章类指标可直接对标。分位表示常见程度，不是好坏；首冲突越靠前越快，钩子留到 R2 人工判定。
+        </p>
+        <div className="la-grid3 la-measure-controls">
+          <label className="la-field">
+            <span>对标基线</span>
+            <select value={genrePick} onChange={e => setGenrePick(e.target.value)}>
+              <option value="all">全批 {storyBaseline.books} 本</option>
+              {Object.entries(storyBaseline.byGenre).map(([g, v]) => (
+                <option key={g} value={g}>{g} {v.n} 本</option>
+              ))}
+            </select>
+          </label>
+          <div className="la-field">
+            <span>&nbsp;</span>
+            <button className="la-btn primary" onClick={runMeasure}>实测这段正文</button>
+          </div>
+          <div className="la-field">
+            <span>&nbsp;</span>
+            <span className="la-hint-sm">{measureNote || '未实测；填入正文后点上方按钮。'}</span>
+          </div>
+        </div>
+        <label className="la-field">
+          <span>正文样本（建议粘贴第 1 章全文；网文单换行分段，勿贴硬换行排版）</span>
+          <textarea rows={7} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="把第 1 章正文粘在这里……" />
+        </label>
+        {measured && (
+          <div className="la-metrics">
+            <table className="la-metrics-table">
+              <thead>
+                <tr><th>指标</th><th>实测</th><th>本批 p50</th><th>估算分位</th><th>分位带</th><th>口径</th></tr>
+              </thead>
+              <tbody>
+                {measureRows(R0_METRIC_KEYS).map(r => (
+                  <tr key={r.key}>
+                    <td>{r.meta.label}</td>
+                    <td>{r.value}<span className="la-unit">{r.meta.unit === '/千字' ? '' : r.meta.unit}</span></td>
+                    <td>{r.meta.p50}<span className="la-unit">{r.meta.unit === '/千字' ? '' : r.meta.unit}</span></td>
+                    <td>约 p{approxPercentile(r.value, r.meta)}</td>
+                    <td style={{ color: bandColor(r.band), fontWeight: 700 }}>{r.band}</td>
+                    <td className="la-metric-def">{r.meta.definition}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="la-note">
+              绿区 = p25–p75（本批常见区），黄区 = p10–p25 / p75–p90，红区 = 罕见值需人工判断。<strong>罕见不等于坏</strong>。
+              例如首冲突落在 p10 代表开局极快，不是问题；对白落在红区低侧只说明这批成功作品普遍不走重对白路线。
+            </p>
+          </div>
+        )}
       </section>
 
       <section className="la-section">
@@ -502,11 +858,11 @@ export function LiteraryAudit() {
           </label>
           <label className="la-field">
             <span>R2 结论</span>
-            <textarea rows={5} value={r2} onChange={e => setR2(e.target.value)} placeholder="续读点 / 跳读点 / 困惑点 / 不信点 / 情绪兑现" />
+            <textarea rows={5} value={r2} onChange={e => setR2(e.target.value)} placeholder="RH 四层闭环 / 目标读者情绪 / 触发→爆发→余波 / 钩子密度与类型配比 / 同构危机" />
           </label>
           <label className="la-field">
             <span>R3 结论</span>
-            <textarea rows={5} value={r3} onChange={e => setR3(e.target.value)} placeholder="声纹 / 重复句式 / 格言化 / 解释旁白 / 意象系统" />
+            <textarea rows={5} value={r3} onChange={e => setR3(e.target.value)} placeholder="场景锚点 / 段长与短句成段 / 物件与动作承载情绪 / 声纹盲辨 / 意象收束 / 激标克制" />
           </label>
         </div>
       </section>
@@ -551,17 +907,133 @@ export function LiteraryAudit() {
       </section>
 
       <section className="la-section">
-        <h2 className="la-h2"><span className="la-h2-no">终</span>保护原稿与修订顺序</h2>
+        <h2 className="la-h2"><span className="la-h2-no">04A</span>七型钩子登记与密度曲线</h2>
+        <p className="la-section-note">
+          169 本实测：有推进钩子中位 38.4%（最高 67.2%）、强钩子 7.6%——不要求每章都有钩。
+          登记 ≥12 处且覆盖 ≥5 个区间后，才判定「两头高、中段塌」。曲线只作趋势参考（分类器严格准确率 50%、簇内 83%）。
+        </p>
+        <div className="la-grid3">
+          <label className="la-field">
+            <span>全书章数</span>
+            <input type="number" min={0} value={hookTotal || ''} onChange={e => setHookTotal(Number(e.target.value) || 0)} placeholder="例：120" />
+          </label>
+          <div className="la-field">
+            <span>密度实测</span>
+            <span className="la-hint-sm">有钩（≥2 级）{hookStats.anyRate}% · 强钩（3 级）{hookStats.strongRate}%</span>
+            <span className="la-hint-sm">本批 p50：{pickedBaseline.hookAny?.p50 ?? '—'}% / {pickedBaseline.hookStrong?.p50 ?? '—'}%</span>
+          </div>
+          <div className="la-field">
+            <span>曲线结论</span>
+            <span className="la-hint-sm">{!hookStats.enough ? '样本不足，曲线只作展示' : hookStats.sag ? '⚠ 两头高、中段塌（40–50% 为谷）' : '未检出中段塌'}</span>
+          </div>
+        </div>
+        <div className="la-hooks">
+          {hooks.map(h => (
+            <div className="la-hook-row" key={h.id}>
+              <input type="number" min={1} value={h.chapter} onChange={e => updateHook(h.id, { chapter: Number(e.target.value) || 1 })} aria-label="章号" />
+              <select value={h.type} onChange={e => updateHook(h.id, { type: e.target.value as HookType })} aria-label="钩子类型">
+                {HOOK_TYPES.map(t => <option key={t} value={t}>{t} {HOOK_NAMES[t]}</option>)}
+              </select>
+              <select value={h.level} onChange={e => updateHook(h.id, { level: Number(e.target.value) as 1 | 2 | 3 })} aria-label="钩子强度">
+                <option value={1}>1 弱</option><option value={2}>2 中</option><option value={3}>3 强</option>
+              </select>
+              <button className="la-btn tiny" onClick={() => setHooks(prev => prev.filter(x => x.id !== h.id))}>删</button>
+            </div>
+          ))}
+          <button className="la-btn ghost la-add" onClick={() => setHooks(prev => [...prev, { ...emptyHook(), chapter: hookTotal || 1 }])}>+ 登记一处钩子</button>
+        </div>
+        {hooks.length > 0 && (
+          <div className="la-curve-wrap">
+            <span className="la-hint-sm">十等分钩子强度（空区间记 0）</span>
+            <div className="la-curve">
+              {hookStats.curve.map((v, i) => (
+                <div className="la-curve-col" key={i} title={`第 ${i + 1} 区：${v}`}>
+                  <div className="la-curve-bar" style={{ height: `${Math.max(2, v / 3 * 64)}px` }} />
+                  <span>{i + 1}</span>
+                </div>
+              ))}
+            </div>
+            <span className="la-hint-sm">类型配比：{HOOK_TYPES.map(t => `${t}${hookStats.counts[t]}`).join(' · ')}</span>
+          </div>
+        )}
+      </section>
+
+      <section className="la-section">
+        <h2 className="la-h2"><span className="la-h2-no">07</span>文学机制卡（RH / TR / EM）</h2>
+        <p className="la-section-note">
+          认出好在哪里，才谈得上保护。字段直接对齐 169 本拆书语料：RH＝铺垫→释放→反应→新钩子；TR＝触发→爆发→余波；EM＝读者想看什么→戏剧单元。
+          「可替换 / 不可照搬」决定编辑边界；复现提示是迁移假设，不是原文事实，证据等级请如实标注。
+        </p>
+        <div className="la-mechs">
+          {mechanisms.map((m, idx) => (
+            <div className="la-mech" key={m.id}>
+              <div className="la-mech-head">
+                <span className="la-issue-no">{String(idx + 1).padStart(2, '0')}</span>
+                <select value={m.layer} onChange={e => updateMechanism(m.id, { layer: e.target.value as MechLayer })} aria-label="机制层级">
+                  <option value="RH">RH 爽点循环</option>
+                  <option value="TR">TR 情绪触动点</option>
+                  <option value="EM">EM 可复现模块</option>
+                </select>
+                <input
+                  className="la-issue-title"
+                  value={m.name}
+                  onChange={e => updateMechanism(m.id, { name: e.target.value })}
+                  placeholder="机制名（例：用卑微对象的死解释主角的冷）"
+                />
+                <input
+                  className="la-mech-place"
+                  value={m.place}
+                  onChange={e => updateMechanism(m.id, { place: e.target.value })}
+                  placeholder="位置（章节）"
+                />
+                <button className="la-btn tiny" onClick={() => setMechanisms(prev => prev.filter(x => x.id !== m.id))}>删</button>
+              </div>
+              <div className="la-mech-body">
+                <label className="la-field">
+                  <span>{mechFieldLabel(m.layer)}</span>
+                  <textarea rows={2} value={m.chain} onChange={e => updateMechanism(m.id, { chain: e.target.value })} placeholder="铺垫 → 释放 → 反应 → 新钩子" />
+                </label>
+                <label className="la-field">
+                  <span>可替换项（可迁移的部分）</span>
+                  <textarea rows={2} value={m.replaceable} onChange={e => updateMechanism(m.id, { replaceable: e.target.value })} placeholder="物件 / 场景 / 措辞可以换成什么" />
+                </label>
+                <label className="la-field">
+                  <span>不可照搬（必须锁住的部分）</span>
+                  <textarea rows={2} value={m.locked} onChange={e => updateMechanism(m.id, { locked: e.target.value })} placeholder="这组具体物件、这句标志性台词、这个结构" />
+                </label>
+                <label className="la-field">
+                  <span>证据（📖 直读 / 🔍 推断）</span>
+                  <input value={m.evidence} onChange={e => updateMechanism(m.id, { evidence: e.target.value })} placeholder="第N章 📖 / 据章名推断 🔍" />
+                </label>
+              </div>
+            </div>
+          ))}
+          <button className="la-btn ghost la-add" onClick={() => setMechanisms(prev => [...prev, emptyMechanism()])}>
+            + 添加一张机制卡
+          </button>
+        </div>
+      </section>
+
+      <section className="la-section">
+        <h2 className="la-h2"><span className="la-h2-no">终</span>长板、保护边界与修订顺序</h2>
         <div className="la-grid2">
           <label className="la-field">
-            <span>保护原稿清单（只对齐连续性，不重写）</span>
-            <textarea rows={5} value={protect} onChange={e => setProtect(e.target.value)} placeholder="开篇、关键场景、结尾意象……" />
+            <span>可替换项（可以动的）</span>
+            <textarea rows={5} value={protectReplaceable} onChange={e => setProtectReplaceable(e.target.value)} placeholder="场景细节、对话措辞、道具载体……改动前先确认不破坏机制卡的情绪链" />
           </label>
           <label className="la-field">
-            <span>修订顺序（P0 / P1 / P2）</span>
-            <textarea rows={5} value={priority} onChange={e => setPriority(e.target.value)} placeholder="先建唯一年表 / 账目表，再合并重复危机，最后做声纹精修" />
+            <span>不可照搬（只对齐连续性，不重写）</span>
+            <textarea rows={5} value={protectLocked} onChange={e => setProtectLocked(e.target.value)} placeholder="开篇、关键场景、结尾意象与具体数字……" />
           </label>
         </div>
+        <label className="la-field la-field-wide">
+          <span>本书文学长板（不可被修订抹掉）</span>
+          <textarea rows={2} value={strength} onChange={e => setStrength(e.target.value)} placeholder="这本书独有的是哪一处？机制名 + 位置 + 不可照搬项" />
+        </label>
+        <label className="la-field la-field-wide">
+          <span>修订顺序（P0 / P1 / P2）</span>
+          <textarea rows={3} value={priority} onChange={e => setPriority(e.target.value)} placeholder="先建唯一年表 / 账目表，再合并重复危机，最后做声纹精修" />
+        </label>
       </section>
 
       <section className="la-section la-report-section">
@@ -637,6 +1109,31 @@ const LA_CSS = `
 .la-btn.tiny:hover{border-color:var(--la-accent);color:var(--la-accent)}
 .la-btn:disabled{opacity:.45;cursor:not-allowed}
 .la-add{align-self:flex-start}
+.la-verdict-row{display:flex;gap:12px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.la-verdict-row .la-btn{white-space:nowrap}
+.la-hooks{display:flex;flex-direction:column;gap:7px;margin-top:12px}
+.la-hook-row{display:grid;grid-template-columns:90px 160px 100px 60px;gap:8px;align-items:center}
+.la-curve-wrap{margin-top:14px}
+.la-curve{display:flex;gap:6px;align-items:flex-end;height:88px;margin:8px 0}
+.la-curve-col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:3px;font-size:11px;color:var(--la-mute)}
+.la-curve-bar{width:100%;background:var(--la-accent-2);border-radius:3px 3px 0 0;min-height:2px}
+.la-measure-controls{align-items:end}
+.la-measure-controls .la-btn{width:100%}
+.la-metrics{margin-top:14px;overflow-x:auto}
+.la-metrics-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.la-metrics-table th,.la-metrics-table td{border:1px solid var(--la-line);padding:8px 10px;text-align:left}
+.la-metrics-table th{background:#232220;color:var(--la-ink);font-weight:600}
+.la-metrics-table td{color:var(--la-ink)}
+.la-unit{margin-left:2px;color:var(--la-mute)}
+.la-metric-def{color:var(--la-mute);font-size:11.5px;min-width:220px}
+.la-mechs{display:flex;flex-direction:column;gap:10px}
+.la-mech{background:#232220;border:1px solid var(--la-line);border-radius:6px;padding:12px 14px}
+.la-mech-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.la-mech-head select{width:112px}
+.la-mech-head .la-issue-title{flex:1;min-width:180px}
+.la-mech-place{width:130px}
+.la-mech-body{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+.la-field-wide{margin-top:14px}
 .la-report-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .la-report-actions{display:flex;gap:8px}
 .la-report{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:12.5px;background:#232220}
