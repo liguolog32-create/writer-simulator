@@ -892,6 +892,7 @@ export function Workbench({
     try {
       const { data, searched, searchCount } = await writeChapter({
         bookTitle: currentBook.title,
+        totalWords: currentBook.stats?.totalWords,
         chapterIndex: activeChapter,
         chapterTitle: ref.title,
         chapterSummary: ref.summary,
@@ -1054,6 +1055,7 @@ export function Workbench({
       try {
         const { data } = await writeChapter({
           bookTitle: book.title,
+          totalWords: book.stats?.totalWords,
           chapterIndex: chKey,
           chapterTitle: ch.title,
           chapterSummary: ch.summary,

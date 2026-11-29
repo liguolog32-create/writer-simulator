@@ -62,6 +62,12 @@ const WAIT_HINTS = [
 
 const SCALES: { id: BookScale; label: string; meta: string; desc: string }[] = [
   {
+    id: 'micro',
+    label: '短故事',
+    meta: '1–2 万字 · 6–10 章',
+    desc: '自动套用番茄短故事改编风向：导语级反常 + 每节信息增量 + 可回收反转',
+  },
+  {
     id: 'short',
     label: '短篇小说',
     meta: '6–12 章 · 约 2–3 万字',
@@ -463,11 +469,16 @@ export function BrainFlow({
       // 再把最终补丁写一次，确保画布与展示一致（锁定画布会被跳过）
       layers.filter(Boolean).forEach(l => applyPatch(l.canvasPatch))
 
+      // 短故事：画布打标 + 按 2 万字上限下发给 worker 的 custom 分支（章数自动反算 ≈6–10 章），
+      // 不改 worker；callLLM 会按画布标记自动注入番茄改编风向约束。
+      if (scale === 'micro') {
+        canvases['篇幅'] = `${canvases['篇幅'] || ''}\n短故事 1–2 万字：按短故事改编风向写作。`
+      }
       const { data } = await brainstormOutline(
         canvases,
         webSearch,
-        scale,
-        scale === 'custom' ? Math.round(customWan * 10000) : undefined,
+        scale === 'micro' ? 'custom' : scale,
+        scale === 'micro' ? 20000 : scale === 'custom' ? Math.round(customWan * 10000) : undefined,
       )
       if (data.references?.length) setReferences(r => [...r, ...(data.references as string[])])
       // v10.27 记下这本书的 id：进入创作台时自动选中它（画布结果 → 创作台 同步）

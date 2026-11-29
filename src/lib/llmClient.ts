@@ -3,6 +3,7 @@ import { postWorker } from './api'
 import { enginePayload } from './engine'
 import { notifyCreditsChanged } from './creditsClient'
 import { getToken } from './session'
+import { withShortStoryRules } from './shortStoryMode'
 
 export interface AnalyzeResult {
   source: string
@@ -60,7 +61,13 @@ async function callLLM<T>(payload: object, timeoutMs = LLM_TIMEOUT_MS, signal?: 
   // 统一走 lib/api：自动带登录 token，401 自动清会话并回登录页
   // v10.17：引擎选择在这一点统一注入，40 多个业务调用点都不用各自关心
   // v10.59：signal 透传（用户点「终止生成」时中断 fetch）
-  const body = await postWorker<T>({ ...payload, ...enginePayload() }, timeoutMs, { signal })
+  // 短故事自动匹配：识别 1–2 万字后把番茄改编风向的硬约束注入画布，
+  // 覆盖 generate / brainstormOutline / writeChapter / revise / continue / healthCheck 等全部入口。
+  const p = payload as Record<string, unknown>
+  const shortPayload = p && typeof p.canvases === 'object' && p.canvases !== null
+    ? { ...p, canvases: withShortStoryRules(p.canvases as Record<string, string>, p.totalWords as number | undefined) }
+    : p
+  const body = await postWorker<T>({ ...shortPayload, ...enginePayload() }, timeoutMs, { signal })
   // v10.23：云端调用会消耗积分 → 广播一次，让顶栏积分显示实时刷新
   notifyCreditsChanged()
   return {
@@ -255,6 +262,8 @@ export function continueText(
 /** 章节精修：输入前 N-1 章 + 本章设置 + 画布，输出本章正文 */
 export interface WriteChapterInput {
   bookTitle: string
+  /** 全书目标字数：用于自动识别 1–2 万字短故事并注入改编风向约束 */
+  totalWords?: number
   chapterIndex: number
   chapterTitle: string
   chapterSummary: string
@@ -963,7 +972,7 @@ export interface BrainOutlineResult {
  * 服务端按它决定「生成多少章、每章多少字、放开的章数上限」——
  * 以前上限写死在 24 章，长篇小说根本长不出来。
  */
-export type BookScale = 'short' | 'medium' | 'long' | 'custom'
+export type BookScale = 'micro' | 'short' | 'medium' | 'long' | 'custom'
 
 /**
  * @param scale     篇幅体量；'custom' 表示按用户给的总字数规划
