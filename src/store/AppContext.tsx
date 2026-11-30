@@ -218,10 +218,20 @@ function claimLegacy(claimKey: string) {
  *  只在「会话启动」路径调用（本地读档 / 切账号 / 云端拉取）；
  *  「还原备份」是显式恢复动作，不走这里（否则备份里的画布被清掉，失去还原意义）。 */
 function resetWorkspace(state: AppState): AppState {
+  // v10.62 约定：会话启动默认空白画布（还没选文本）。
+  // 例外：若上次会话已关联到一本带 7 块画布的书（例如刚写完整本短故事），
+  // 打开/登录时应当把那本书的创作设定带回来，而不是让用户看到 7 块「还没填」。
+  const linked = state.linkedBookId
+    ? (state.library || []).find(b => b.id === state.linkedBookId)
+    : null
+  const linkedCanvases = linked ? repairBookCanvases(linked) : null
+  const hasLinkedCanvases = Boolean(
+    linkedCanvases && Object.values(linkedCanvases).some(c => (c.content || '').trim()),
+  )
   return {
     ...state,
-    canvases: blankCanvases,
-    linkedBookId: null,
+    canvases: hasLinkedCanvases ? { ...blankCanvases, ...linkedCanvases } : blankCanvases,
+    linkedBookId: hasLinkedCanvases ? state.linkedBookId! : null,
     selectedCanvasId: 'setting',
   }
 }
