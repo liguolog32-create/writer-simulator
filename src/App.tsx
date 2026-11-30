@@ -388,6 +388,8 @@ function AppShell() {
         <LibraryPage
           onOpenBook={id => {
             setOpenBookId(id)
+            // 从作品库选书 = 载入它创作时的 7 块画布（有就还原，旧书走兜底合成）
+            importBook(id)
             setCanvasTab('workbench')
             setView('pro')
           }}
