@@ -15,8 +15,6 @@ import { BookShelf } from './components/BookShelf'
 import { Workbench } from './components/Workbench'
 import { HomeScreen } from './components/HomeScreen'
 import { LiteraryAudit } from './components/LiteraryAudit'
-import { ChaiShuLibrary } from './components/ChaiShuLibrary'
-import { ShortStoryTrends } from './components/ShortStoryTrends'
 import { BrainFlow } from './components/BrainFlow'
 import { HealthPanel } from './components/HealthPanel'
 import { CloudBadge } from './components/CloudBadge'
@@ -28,7 +26,7 @@ import type { EntryMode } from './types'
 import { IS_STAGING } from './config'
 
 /** PRD 2.2 产品页面路由：/ 首页分流页、/novel-brain 脑洞共创页、/ 原有工作台（高级模式） */
-type View = 'home' | 'brain' | 'pro' | 'library' | 'bot' | 'audit' | 'chaishu' | 'shortTrends'
+type View = 'home' | 'brain' | 'pro' | 'library' | 'bot' | 'audit'
 
 const HASH: Record<View, string> = {
   home: '#/',
@@ -37,12 +35,8 @@ const HASH: Record<View, string> = {
   library: '#/library',
   // v10.65：机器人「观澜」独立页面（人格 + 识海 + 屏幕被动观察）
   bot: '#/bot',
-  // 文学审读：五步评判流程 + R1/R2/R3 诊断 + 报告生成
+  // 文学审读：七步评判流程 + 分位实测 + 报告生成
   audit: '#/literary-audit',
-  // 拆书库：169 本长篇的派生报告（不含小说原文）
-  chaishu: '#/chaishu',
-  // 短故事改编风向：番茄 2026-11 官方指南（1–2 万字）
-  shortTrends: '#/short-story-trends',
 }
 
 function viewFromHash(): View {
@@ -53,8 +47,6 @@ function viewFromHash(): View {
   if (h.startsWith('#/library')) return 'library'
   if (h.startsWith('#/bot')) return 'bot'
   if (h.startsWith('#/literary-audit')) return 'audit'
-  if (h.startsWith('#/chaishu')) return 'chaishu'
-  if (h.startsWith('#/short-story-trends')) return 'shortTrends'
   return 'home'
 }
 
@@ -332,11 +324,7 @@ function AppShell() {
                 ? '脑洞快速造框架 · 零结构思维也能写'
                 : view === 'audit'
                   ? '七步评判流程 · 开篇体检 / R0 叙事 / R1 因果 / R2 钩子 / R3 表达 · 生成审读报告'
-                  : view === 'chaishu'
-                    ? '169 本长篇拆书成果 · 检索报告 / 节奏 / 情绪模块 / 编号总表'
-                    : view === 'shortTrends'
-                      ? '1–2 万字短故事 · 番茄 11 月短剧 / 漫剧四条改编赛道'
-                      : '多画布并行编辑 · 原文拆解 · 修改续写'}
+                  : '多画布并行编辑 · 原文拆解 · 修改续写'}
             </p>
           </div>
         </div>
@@ -362,22 +350,6 @@ function AppShell() {
             title="文学审读：按版本契约 → R0 叙事构成 → R1 因果 → R2 读者 → R3 表达 → 综合判定"
           >
             <Icon name="book" /> 文学审读
-          </button>
-          {/* 拆书库：169 本拆书成果（派生报告，不含小说原文） */}
-          <button
-            className={`ghost-btn ${view === 'chaishu' ? 'on' : ''}`}
-            onClick={() => setView('chaishu')}
-            title="拆书库：169 本长篇的拆文报告、节奏、情绪模块与编号总表"
-          >
-            <Icon name="book" /> 拆书库
-          </button>
-          {/* 短故事改编风向：番茄官方 11 月四条赛道指南 */}
-          <button
-            className={`ghost-btn ${view === 'shortTrends' ? 'on' : ''}`}
-            onClick={() => setView('shortTrends')}
-            title="短故事改编风向：1–2 万字，短剧 / 漫剧四条赛道"
-          >
-            <Icon name="gem" /> 短故事风向
           </button>
           {/* v10.15 已下线顶栏的「📖 生成文本」：
               它和「📚 作品库」并排挤在右上角，新手分不清谁是谁，还容易误点后干等。
@@ -430,16 +402,6 @@ function AppShell() {
       {/* 文学审读页：七步评判流程 + 分位实测 + 报告生成 */}
       <div className="view-host" hidden={view !== 'audit'}>
         <LiteraryAudit />
-      </div>
-
-      {/* 拆书库：169 本长篇的派生报告入口 */}
-      <div className="view-host" hidden={view !== 'chaishu'}>
-        <ChaiShuLibrary />
-      </div>
-
-      {/* 短故事风向：番茄 11 月改编赛道知识库 */}
-      <div className="view-host" hidden={view !== 'shortTrends'}>
-        <ShortStoryTrends />
       </div>
 
       <div className="view-host" hidden={view !== 'brain'}>

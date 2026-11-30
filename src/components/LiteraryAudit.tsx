@@ -768,6 +768,7 @@ export function LiteraryAudit() {
         <h2 className="la-h2"><span className="la-h2-no">02A</span>R0 自动实测与分位对标</h2>
         <p className="la-section-note">
           粘贴第 1 章正文，脚本按拆文库口径实测并与 {storyBaseline.books} 本基线对标。
+          这套分位来自拆书训练样本，<strong>只用于校准判定尺度、不在网页展示样本原文</strong>。
           对白 / 段长 / 单句成段 / ≤50 字段的基线是「全书逐章中位」，单章对比只作粗参考；
           首章类指标可直接对标。分位表示常见程度，不是好坏；首冲突越靠前越快，钩子留到 R2 人工判定。
         </p>
