@@ -6,6 +6,10 @@ import {
   R0_METRIC_KEYS, OPENING_METRIC_KEYS,
   type StoryMetrics, type Band, type HookRow, type HookType,
 } from '../lib/storyMetrics'
+import {
+  measureAiFlavor, flavorBand, type AiFlavorResult,
+} from '../lib/aiFlavorMetrics'
+import aiFlavorBaseline from '../data/aiFlavorBaseline.json'
 
 /* ============================================================
    文学审读 · 评判流程模板 v1.1
@@ -350,6 +354,8 @@ export function LiteraryAudit() {
   const [sampleText, setSampleText] = useState('')
   const [measured, setMeasured] = useState<StoryMetrics | null>(null)
   const [measureNote, setMeasureNote] = useState('')
+  const [aiMeasured, setAiMeasured] = useState<AiFlavorResult | null>(null)
+  const [aiNote, setAiNote] = useState('')
   const [genrePick, setGenrePick] = useState('all')
   const [r1, setR1] = useState('')
   const [r2, setR2] = useState('')
@@ -461,6 +467,21 @@ export function LiteraryAudit() {
     )
   }
 
+  /** AI 味初筛：只用同一段样本跑纯函数，命中证据留在本地，不判定作者身份 */
+  const runAiFlavor = () => {
+    if (!sampleText.trim()) {
+      setAiNote('请先粘贴正文再初筛。')
+      return
+    }
+    const r = measureAiFlavor(sampleText)
+    setAiMeasured(r)
+    setAiNote(
+      r.chars < 500
+        ? `只统计到 ${r.chars} 个汉字，样本太短，分位只作参考。`
+        : `已扫描 ${r.chars} 字，强信号命中 ${r.hits} 项；弱信号（指纹类）不单独判读。`,
+    )
+  }
+
   const bandColor = (b: Band) =>
     b === '绿区' ? '#5dcaa5' : b === '黄区' ? '#e8c878' : '#f09595'
 
@@ -538,6 +559,23 @@ export function LiteraryAudit() {
       }
       lines.push('')
       lines.push('> 分位只表示在本批样本中的位置，不等于好坏；对白/段长等全书基线用单章对比只作粗参考。钩子在 04 节单独登记。')
+    }
+    lines.push('')
+    lines.push('## 02B AI 味初筛（实验性）')
+    if (aiMeasured) {
+      lines.push(`- 样本：${aiMeasured.chars} 字；强信号命中 ${aiMeasured.hits} 项。`)
+      lines.push('')
+      lines.push('| 模式 | 实测 | 人类 p50 | 分位带 | 证据 |')
+      lines.push('|---|---:|---:|---|---|')
+      for (const m of aiMeasured.metrics) {
+        const b = (aiFlavorBaseline.metrics as Record<string, { p10: number; p50: number; p90: number }>)[m.key]
+        const band = b ? flavorBand(m.value, b.p10, b.p50, b.p90) : 'normal'
+        lines.push(`| ${m.label}${m.weak ? '（弱）' : ''} | ${m.value}${m.unit} | ${b ? b.p50 : '—'}${m.unit} | ${band} | ${m.evidence.join(' ／ ') || '—'} |`)
+      }
+      lines.push('')
+      lines.push('> 分位只表示在 169 本人类样本里的常见程度，不判定作者身份；弱信号在不同模型间方向相反，需回到原文语境判断。')
+    } else {
+      lines.push('（未做 AI 味初筛；在 02A 粘贴正文后点「初筛这段正文」。）')
     }
     lines.push('')
     lines.push('## 03 R1 · 因果与结构')
@@ -817,6 +855,56 @@ export function LiteraryAudit() {
             <p className="la-note">
               绿区 = p25–p75（本批常见区），黄区 = p10–p25 / p75–p90，红区 = 罕见值需人工判断。<strong>罕见不等于坏</strong>。
               例如首冲突落在 p10 代表开局极快，不是问题；对白落在红区低侧只说明这批成功作品普遍不走重对白路线。
+            </p>
+          </div>
+        )}
+      </section>
+
+      <section className="la-section">
+        <h2 className="la-h2"><span className="la-h2-no">02B</span>AI 味初筛（实验性）</h2>
+        <p className="la-section-note">
+          用同一段样本扫「不是 A 而是 B」「核心是：」、三段式排比、顿号分号密度、套话词等模式，
+          与 {aiFlavorBaseline.books} 本人类小说（{aiFlavorBaseline.windows} 个采样窗）的基线对照。
+          <strong>分位只表示在人类样本里多常见，不判定是否 AI 写作</strong>；破折号、引号、句长 CV、字种比是弱信号，
+          不同模型方向相反，不单独据此改动文本。
+        </p>
+        <div className="la-grid3 la-measure-controls">
+          <div className="la-field">
+            <span>&nbsp;</span>
+            <button className="la-btn primary" onClick={runAiFlavor}>初筛这段正文</button>
+          </div>
+          <div className="la-field">
+            <span>&nbsp;</span>
+            <span className="la-hint-sm">{aiNote || '填入正文后点上方可扫描；沿用 02A 的样本。'}</span>
+          </div>
+        </div>
+        {aiMeasured && (
+          <div className="la-metrics">
+            <table className="la-metrics-table">
+              <thead>
+                <tr><th>模式</th><th>实测</th><th>人类 p50</th><th>分位带</th><th>原文证据</th></tr>
+              </thead>
+              <tbody>
+                {aiMeasured.metrics.map(m => {
+                  const b = (aiFlavorBaseline.metrics as Record<string, { p10: number; p50: number; p90: number }>)[m.key]
+                  const band = b ? flavorBand(m.value, b.p10, b.p50, b.p90) : 'normal'
+                  const risky = m.key === 'sentenceCV' ? band === 'low' : m.key === 'mattr' ? band === 'high' : band === 'high' || band === 'veryHigh'
+                  const color = risky ? '#f09595' : band === 'veryHigh' ? '#f09595' : band === 'high' ? '#e8c878' : '#5dcaa5'
+                  return (
+                    <tr key={m.key}>
+                      <td>{m.label}{m.weak ? '（弱）' : ''}</td>
+                      <td>{m.value}<span className="la-unit">{m.unit}</span></td>
+                      <td>{b ? b.p50 : '—'}<span className="la-unit">{m.unit}</span></td>
+                      <td style={{ color, fontWeight: 700 }}>{risky ? '需人工看' : band === 'veryHigh' ? '罕见' : band}</td>
+                      <td className="la-metric-def">{m.evidence.length ? m.evidence.join(' ／ ') : '—'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            <p className="la-note">
+              假对比、结论冒号、三段式在 169 本里几乎为零，命中时值得人工复核；但福克纳式排比、村上式「不是…而是…」是作者风格，不是 AI 证据。
+              排序建议：<strong>先看强信号，再看弱信号</strong>，且必须回到原文语境判断。
             </p>
           </div>
         )}

@@ -468,6 +468,26 @@ const COT_DIRECTIVE = `
 （如果本次任务本身就是分析/拆解类，那么分析与结论就是最终内容，直接给出即可，
   但同样不要加"我先分析一下"这类元叙述。）`
 
+/* v11.0 去 AI 味硬约束：随 COT_DIRECTIVE 同一通道注入所有创作 action。
+   目标是让输出可读、有作者痕迹，不是骗过任何检测器。
+   应急关闭：给 Worker 加环境变量 ANTI_AI_DISABLED=1。 */
+const ANTI_AI_DIRECTIVE = `
+
+===== 中文去 AI 味硬约束（默认生效）=====
+写小说 / 正文 / 润色时，必须遵守；分析与说明类任务按末条例外执行。
+
+1. 不用「不是 A，而是 B」「不只是 A，而是 B」「并非 A，而是 B」这类假对比，直接把结论写出来。
+2. 不用「核心是：」「本质是：」「关键在于：」「残酷的现实是：」「真正重要的是：」「这意味着：」这类结论提示冒号；先给事实，不要预告结论。
+3. 不写「首先……其次……再次……总之」「不仅……而且……更……」这类三段式排比；需要几项就写几项。
+4. 不用套话词：赋能、闭环、抓手、彰显、诠释、开创性地、标志着、综上所述、值得注意的是、在当今时代、至关重要。
+5. 克制使用「极其」「极为」「精准」「彻底」「深刻」「高度」「全面」「真正地」；能用具体动作、物件和数字说清的，就不用强度副词。
+6. 句子长短来自人物处境和场景节奏，不要刻意参差；关键词该重复就重复，不要同义轮转（优化 / 增强 / 提升 / 提高）。
+7. 段落之间允许直接跳到新话题，不要每段都用「这也解释了」「从这个角度看」「换句话说」衔接。
+8. 比喻必须贴得住当下场景；宁可不用比喻，也不要硬套宏大意象，或把两种画面缝在一起。
+9. 以上约束不得改变事实、人物和确定程度（「可能」不能写成「一定」），也不许为了去味删掉已有细节。
+
+（如果本次任务是分析 / 拆解 / 说明类，仍遵守第 1、2、3、5、9 条；其余条款只在写正文时适用。）`
+
 function withConstraints(instructions, constraints) {
   if (!Array.isArray(constraints) || constraints.length === 0) return instructions
   const list = constraints
@@ -494,6 +514,9 @@ async function callDeepSeek(env, { instructions, input, maxOutputTokens, useSear
   // v10.70 分步推进纪律（内部推理，只交最终内容）；可用 COT_DISABLED=1 关闭
   if (env.COT_DISABLED !== '1') {
     finalInstructions = `${finalInstructions}${COT_DIRECTIVE}`
+  }
+  if (env.ANTI_AI_DISABLED !== '1') {
+    finalInstructions = `${finalInstructions}${ANTI_AI_DIRECTIVE}`
   }
   if (Array.isArray(previousResults) && previousResults.length > 0) {
     // 修：原来这里用了 `instructions`，会把上面注入的硬约束与 CoT 纪律整段丢掉
@@ -576,6 +599,9 @@ async function callDeepSeekSearch(env, { system, userText, maxOutputTokens = 800
   // v10.70 分步推进纪律：联网查证后的成文同样要"先核实→再写→自检→只交正文"
   if (env.COT_DISABLED !== '1') {
     finalSystem = `${finalSystem}${COT_DIRECTIVE}`
+  }
+  if (env.ANTI_AI_DISABLED !== '1') {
+    finalSystem = `${finalSystem}${ANTI_AI_DIRECTIVE}`
   }
   if (Array.isArray(previousResults) && previousResults.length > 0) {
     // 修：原来这里用了 `system`，会把硬约束与 CoT 纪律整段丢掉
