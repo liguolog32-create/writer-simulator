@@ -75,6 +75,32 @@ export interface PersonaCard {
 export type MemoryLayer = 'episodic' | 'semantic' | 'procedural'
 export type MemorySource = 'self' | 'user' | 'observed' | 'inferred'
 
+/** v18.9：AI 读出来的语义（只基于识海里的转述摘要，不含屏幕原文） */
+export interface MemoryInsight {
+  /** 这条到底在表达什么（一句话） */
+  meaning: string
+  /** 去噪后的通顺转述 */
+  cleanText: string
+  /** 言语行为 */
+  speechAct: string
+  /** 说话人想达到什么 */
+  intent: string
+  entities: string[]
+  topics: string[]
+  emotion: string
+  /** 对写作/灵感的价值 0–100 */
+  relevance: number
+  /** 是否只是界面/OCR 噪声 */
+  noise: boolean
+  noiseReason: string
+  /** 可怎么用于写作 */
+  writingValue: string
+  /** 0–1 */
+  confidence: number
+  /** 解读时间 */
+  at: string
+}
+
 export interface MemoryItem {
   id: string
   layer: MemoryLayer
@@ -102,6 +128,8 @@ export interface MemoryItem {
   /** 被主动压下的记忆（不是删除，会回来） */
   suppressed?: boolean
   tags: string[]
+  /** v18.9：AI 语义解读结果（缓存；可重新解读） */
+  insight?: MemoryInsight
 }
 
 export interface BotState {

@@ -9584,3 +9584,73 @@ button.layout .next-step-card, .layout .next-step-card.mine { cursor: pointer; }
 .drama-sev-medium .drama-sev-tag { background: rgba(217, 139, 43, 0.16); color: #d98b2b; }
 .drama-sev-low { border-left-color: #2f9e6f; }
 .drama-sev-low .drama-sev-tag { background: rgba(47, 158, 111, 0.16); color: #2f9e6f; }
+
+/* ============================================================
+   v18.9 识海 · AI 语义解读卡片
+   ============================================================ */
+.bot-insight {
+  margin: 4px 0 8px;
+  padding: 9px 11px;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-bg);
+}
+.bot-insight.is-noise {
+  border-left-color: #d98b2b;
+  background: rgba(217, 139, 43, 0.08);
+}
+.bot-insight-meaning {
+  margin: 0 0 5px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--fg);
+}
+.bot-insight-meaning b { color: var(--accent); }
+.bot-insight.is-noise .bot-insight-meaning b { color: #d98b2b; }
+.bot-insight-clean {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fg-2);
+}
+.bot-insight-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+.bot-chip-noise { background: rgba(217, 139, 43, 0.16); color: #d98b2b; }
+.bot-insight-note {
+  margin: 4px 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #d98b2b;
+}
+.bot-insight-write {
+  margin: 4px 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--teal);
+}
+.bot-insight-provenance {
+  margin: 5px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+.bot-raw-slice {
+  margin: 2px 0 6px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.bot-raw-slice summary {
+  cursor: pointer;
+  color: var(--fg-3);
+  font-size: 11px;
+  line-height: 1.6;
+  user-select: none;
+}
+.bot-raw-slice summary:hover { color: var(--fg-2); }
+.bot-raw-slice .bot-mem-text { margin-top: 5px; color: var(--fg-2); }
+.bot-insight-privacy { color: var(--fg-3); font-size: 11px; }

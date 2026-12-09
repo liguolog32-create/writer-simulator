@@ -42,7 +42,8 @@ import { getOcrStatus } from '../bot/ocr'
 import { alignRegionsWithDom, getFreshDomBlocks, installDomBridge } from '../bot/domBridge'
 import { applyPrivateDict, cutTokens, ensureJieba } from '../bot/jiebaSegmenter'
 import { parseWordInput, PRIVATE_DICT_LIMIT, readPrivateDict, writePrivateDict, type PrivateWord } from '../bot/privateDict'
-import { getSession } from '../lib/session'
+import { getSession, getToken, isLocalOnly } from '../lib/session'
+import { interpretObservation } from '../lib/llmClient'
 
 const EMPTY_BOT: BotState = { persona: null, memories: [], allowObservedToCloud: true, chatCount: 0 }
 
@@ -96,6 +97,11 @@ export function RobotPage() {
     chars: 0,
     oldestAt: null,
   })
+  /** v18.9：识海 AI 语义解读的逐条忙碌态 / 批量进度 */
+  const [insightBusy, setInsightBusy] = useState<Record<string, boolean>>({})
+  const [insightBatch, setInsightBatch] = useState(false)
+  const [insightProgress, setInsightProgress] = useState('')
+  const insightReadingRef = useRef<Set<string>>(new Set())
   const obsLabelRef = useRef('')
   // v18.7 观察路径去重：已判过人格的屏幕文本签名（content 前 80 字符），最多留 50 条
   // —— 防同一段屏幕内容（反复停在同一个画面）反复刺激它的三观。
@@ -417,6 +423,8 @@ export function RobotPage() {
     [bot.memories, memSort],
   )
 
+  const insightUnread = useMemo(() => bot.memories.filter(m => !m.insight).length, [bot.memories])
+
   /** 最近新增：带「切片:」标记的观察记忆条数（新识别内容） */
   const newSlicedCount = useMemo(
     () => bot.memories.filter(m => m.source === 'observed' && m.tags?.some(t => String(t).startsWith('切片:'))).length,
@@ -428,6 +436,72 @@ export function RobotPage() {
     () => bot.memories.filter(m => m.source === 'observed' && !m.tags?.some(t => t.startsWith('切片:'))),
     [bot.memories],
   )
+
+  /* ============ v18.9 识海智能解读（只发转述摘要，不发截图/OCR 原文） ============ */
+  const insightCloudReady = !isLocalOnly() && Boolean(getToken()) && bot.allowObservedToCloud
+
+  const interpretOne = useCallback(
+    async (m: MemoryItem, silent = false): Promise<boolean> => {
+      if (insightReadingRef.current.has(m.id)) return false
+      if (!insightCloudReady) {
+        if (!silent) setNote('智能解读需要登录、并开启「摘要外发」；它只发送识海里的转述摘要，不发送截图/OCR 原文。')
+        return false
+      }
+      insightReadingRef.current.add(m.id)
+      setInsightBusy(prev => ({ ...prev, [m.id]: true }))
+      try {
+        const { data } = await interpretObservation({
+          content: m.content,
+          tags: (m.tags ?? []).slice(0, 8),
+          source: m.source,
+          emotion: m.emotion,
+        })
+        const insight = { ...data, at: data.at || new Date().toISOString() }
+        const cur = botRef.current
+        saveBot({
+          ...cur,
+          memories: cur.memories.map(x => (x.id === m.id ? { ...x, insight } : x)),
+        })
+        if (!silent) setNote(`✅ 读懂了：${insight.meaning || insight.cleanText.slice(0, 40)}`)
+        return true
+      } catch (e) {
+        if (!silent) setNote(`❌ 解读失败：${e instanceof Error ? e.message : String(e)}`)
+        return false
+      } finally {
+        insightReadingRef.current.delete(m.id)
+        setInsightBusy(prev => {
+          const next = { ...prev }
+          delete next[m.id]
+          return next
+        })
+      }
+    },
+    [insightCloudReady, saveBot, setNote],
+  )
+
+  const interpretAll = async () => {
+    if (insightBatch) return
+    if (!insightCloudReady) {
+      setNote('智能解读需要登录、并开启「摘要外发」；它只发送识海里的转述摘要，不发送截图/OCR 原文。')
+      return
+    }
+    const cur = botRef.current
+    const todo = cur.memories.filter(m => !m.insight).slice(0, 20)
+    if (!todo.length) {
+      setNote('识海里的记忆都已解读过了。')
+      return
+    }
+    if (!window.confirm(`将逐条智能解读 ${todo.length} 条记忆（每条约 5–20 秒）。只发送识海里的转述摘要，不发送截图/OCR 原文。继续吗？`)) return
+    setInsightBatch(true)
+    let ok = 0
+    for (let i = 0; i < todo.length; i += 1) {
+      setInsightProgress(`正在解读 ${i + 1}/${todo.length}…`)
+      if (await interpretOne(todo[i], true)) ok += 1
+    }
+    setInsightProgress('')
+    setInsightBatch(false)
+    setNote(`✅ 智能解读完成：${ok}/${todo.length} 条成功${ok < todo.length ? '，失败的可以单条重试' : ''}。`)
+  }
 
   const purgeStale = () => {
     if (!stale.length) return
@@ -593,6 +667,20 @@ export function RobotPage() {
           >
             {memSort === 'recent' ? '最新优先' : '强度优先'}
           </button>
+          <button
+            className="ghost-btn sm"
+            onClick={() => void interpretAll()}
+            disabled={insightBatch || insightUnread === 0}
+            title={
+              insightCloudReady
+                ? '逐条读懂识海里还没解读的记忆：只发送转述摘要，不发送截图/OCR 原文'
+                : '需要登录并开启「摘要外发」；只发送转述摘要，不发送截图/OCR 原文'
+            }
+            style={{ fontSize: 12, padding: '4px 10px' }}
+          >
+            🧠 {insightBatch ? '解读中…' : `智能解读（${insightUnread}）`}
+          </button>
+          {insightProgress && <span className="bot-chip">{insightProgress}</span>}
           {/* v10.75：把观察开关直接放到识海边上 —— 开着它，这一栏才会长出新的记忆 */}
           <button
             className="ghost-btn"
@@ -624,6 +712,9 @@ export function RobotPage() {
           {isObserving() && <b> · 正在观察，屏幕上的对话与文章会被它记进来。</b>}
         </p>
         <p className="bot-hint">最近新增 {newSlicedCount} 条</p>
+        <p className="bot-hint bot-insight-privacy">
+          🧠 智能解读只发送识海里的**转述摘要**（不含截图/OCR 原文）；点每条记忆的「读懂」可单独解读，批量每次最多 20 条。
+        </p>
         <div className="bot-mem-list">
           {sortedMemories.map(m => (
             <div key={m.id} className={`bot-mem-item ${m.suppressed ? 'is-suppressed' : ''} ${m.tags?.some(t => String(t).startsWith('切片:')) ? 'is-new' : ''}`}>
@@ -631,7 +722,34 @@ export function RobotPage() {
                 <span style={{ width: `${Math.round(m.strength * 100)}%` }} />
               </div>
               <div className="bot-mem-body">
-                <p className="bot-mem-text">{m.content}</p>
+                {m.insight && (
+                  <div className={`bot-insight ${m.insight.noise ? 'is-noise' : ''}`}>
+                    <p className="bot-insight-meaning"><b>它在说：</b>{m.insight.meaning}</p>
+                    {m.insight.cleanText && m.insight.cleanText !== m.insight.meaning && (
+                      <p className="bot-insight-clean">{m.insight.cleanText}</p>
+                    )}
+                    <div className="bot-insight-meta">
+                      <span className="bot-chip">意图·{m.insight.speechAct}</span>
+                      {m.insight.emotion && <span className="bot-chip">情绪·{m.insight.emotion}</span>}
+                      <span className="bot-chip">相关度 {Math.round(m.insight.relevance)}</span>
+                      <span className="bot-chip">置信 {Math.round(m.insight.confidence * 100)}%</span>
+                      {m.insight.noise && <span className="bot-chip bot-chip-noise">界面噪声</span>}
+                    </div>
+                    {m.insight.noise && m.insight.noiseReason && (
+                      <p className="bot-insight-note">为什么像噪声：{m.insight.noiseReason}</p>
+                    )}
+                    {m.insight.writingValue && <p className="bot-insight-write">✍️ 写作可用：{m.insight.writingValue}</p>}
+                    <p className="bot-insight-provenance">只读取了这条识海摘要，没有读取截图/OCR 原文。</p>
+                  </div>
+                )}
+                {m.insight ? (
+                  <details className="bot-raw-slice">
+                    <summary>原始切片（供核对）</summary>
+                    <p className="bot-mem-text">{m.content}</p>
+                  </details>
+                ) : (
+                  <p className="bot-mem-text">{m.content}</p>
+                )}
                 <p className="bot-mem-meta">
                   <span className="bot-chip">{LAYER_LABEL[m.layer]}</span>
                   <span className="bot-chip bot-chip-src">{SOURCE_LABEL[m.source]}</span>
@@ -655,6 +773,14 @@ export function RobotPage() {
                 </p>
               </div>
               <div className="bot-mem-ops">
+                <button
+                  className="ghost-btn sm"
+                  onClick={() => void interpretOne(m)}
+                  disabled={!!insightBusy[m.id] || insightBatch}
+                  title="用 AI 读懂这条记忆在表达什么（只发送转述摘要）"
+                >
+                  {insightBusy[m.id] ? '解读中…' : m.insight ? '重读' : '读懂'}
+                </button>
                 <button className="ghost-btn sm" onClick={() => saveBot({ ...bot, memories: bot.memories.map(x => (x.id === m.id ? suppressMemory(x, !x.suppressed) : x)) })}>
                   {m.suppressed ? '释放' : '压住'}
                 </button>

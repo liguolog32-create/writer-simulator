@@ -4912,6 +4912,82 @@ export default {
 
 
 
+      /* ============================================================
+         v18.9 识海语义解读（obsInterpret）
+         ------------------------------------------------------------
+         用户反馈：识海的切片词/OCR 碎片很难看出「这一条到底在表达什么」。
+         这里不重新切词，而是让模型只读这条**已脱敏的转述摘要**，输出
+         语义主旨、说话意图、实体、情绪、对写作的价值与噪声判断。
+         安全边界：只接收 content（识海里的摘要，不是屏幕原文/截图），
+         不接收原始 OCR、不接收图片；正文也不落库。
+         ============================================================ */
+      if (body.action === 'obsInterpret') {
+        const content = toStr(body.content || body.text).trim().slice(0, 1600)
+        if (!content) return err('需要 content（识海的转述摘要）')
+        const tags = dList(body.tags, 10, 32)
+        const source = dStr(body.source, 40) || 'observed'
+        const emotion = dStr(body.emotion, 32)
+        const instructions = `你是「识海语义解读器」。用户给你一条从屏幕观察转述出来的记忆，
+它可能带有 OCR 断句、机器分词、界面模板词。你的任务不是复述关键词，而是判断：
+**这条内容到底在表达什么、说话人想干什么、对写作有没有用。**
+
+【只依据给定文字】
+- 不要编造原文没有的人物、事实、时间、数字；不确定就用「可能是」。
+- 忽略这些模板/分词噪声：「屏幕上的对话里」「有人说到」「读到：」「屏幕内容读到」
+  「切出：」「切片：」「（切出：…）」，以及单独的名词切片。
+- 如果原文只是界面元素、按钮、碎片或无法理解的乱码，noise=true，说明原因；
+  cleanText / meaning 仍要给最保守的一句转述，不要硬猜。
+
+【只输出严格 JSON，不要解释，不要 markdown 代码块】
+{
+  "meaning": "这条到底在表达什么：一句话，≤40字；不是关键词罗列",
+  "cleanText": "去噪后的通顺转述，≤120字；不要保留模板词/切出列表；保留关键事实",
+  "speechAct": "陈述|吐槽|求助|分享|争论|广告|公告|闲聊|界面噪声",
+  "intent": "说话人/作者想达到什么，≤30字",
+  "entities": ["人物/组织/产品等，最多6个"],
+  "topics": ["主题，最多5个"],
+  "emotion": "情绪，≤10字；判断不出写平静",
+  "relevance": 0,
+  "noise": false,
+  "noiseReason": "仅 noise=true 时填写，≤40字；否则空字符串",
+  "writingValue": "可怎么用于写作：人物/冲突/对白/场景任选，≤50字；没有就空字符串",
+  "confidence": 0.0
+}
+relevance / confidence 都是 0–100 / 0–1 的数字。`
+        const input =
+          `【识海转述摘要】\n${content}\n\n【来源】${source}\n` +
+          (emotion ? `【记录情绪】${emotion}\n` : '') +
+          (tags.length ? `【已有标签（可能含噪声，仅参考）】${tags.join('、')}\n` : '') +
+          `请按规范只输出 JSON。`
+        const { parsed } = await callDeepSeek(env, {
+          instructions,
+          input,
+          maxOutputTokens: 1600,
+          useSearch: false,
+        })
+        const p = parsed && typeof parsed === 'object' ? parsed : {}
+        const meaning = dStr(p.meaning, 120)
+        const cleanText = dStr(p.cleanText, 320)
+        if (!meaning && !cleanText) return err('模型没有读出可用语义，请稍后重试')
+        const speechActs = ['陈述', '吐槽', '求助', '分享', '争论', '广告', '公告', '闲聊', '界面噪声']
+        const speechAct = speechActs.includes(dStr(p.speechAct, 20)) ? dStr(p.speechAct, 20) : '陈述'
+        return ok({
+          meaning,
+          cleanText,
+          speechAct,
+          intent: dStr(p.intent, 80),
+          entities: dList(p.entities, 6, 40),
+          topics: dList(p.topics, 5, 32),
+          emotion: dStr(p.emotion, 20) || emotion || '平静',
+          relevance: Math.max(0, Math.min(100, Math.round(dNum(p.relevance)))),
+          noise: p.noise === true || toStr(p.noise).toLowerCase() === 'true',
+          noiseReason: dStr(p.noiseReason, 80),
+          writingValue: dStr(p.writingValue, 120),
+          confidence: Math.max(0, Math.min(1, Number(p.confidence) || 0.6)),
+          at: new Date().toISOString(),
+        })
+      }
+
 /* ============================================================
    v10.79 观察摘要库（obsSave / obsList）
    ------------------------------------------------------------

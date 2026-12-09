@@ -4,6 +4,8 @@ import { enginePayload } from './engine'
 import { notifyCreditsChanged } from './creditsClient'
 import { getToken } from './session'
 import { withShortStoryRules } from './shortStoryMode'
+import { withSpeechProfileRules } from './speechProfile'
+import type { MemoryInsight } from '../bot/types'
 
 export interface AnalyzeResult {
   source: string
@@ -67,7 +69,13 @@ async function callLLM<T>(payload: object, timeoutMs = LLM_TIMEOUT_MS, signal?: 
   const shortPayload = p && typeof p.canvases === 'object' && p.canvases !== null
     ? { ...p, canvases: withShortStoryRules(p.canvases as Record<string, string>, p.totalWords as number | undefined) }
     : p
-  const body = await postWorker<T>({ ...shortPayload, ...enginePayload() }, timeoutMs, { signal })
+  // v111 语言指纹：人物画布带【语言指纹】节时，发送时在人物画布末尾追加
+  // 对白硬约束（不落库）。所有走 canvases 的调用（generate / writeChapter /
+  // revise / continue / healthCheck…）统一生效。
+  const speechPayload = typeof shortPayload.canvases === 'object' && shortPayload.canvases !== null
+    ? { ...shortPayload, canvases: withSpeechProfileRules(shortPayload.canvases as Record<string, string>) }
+    : shortPayload
+  const body = await postWorker<T>({ ...speechPayload, ...enginePayload() }, timeoutMs, { signal })
   // v10.23：云端调用会消耗积分 → 广播一次，让顶栏积分显示实时刷新
   notifyCreditsChanged()
   return {
@@ -1046,4 +1054,18 @@ export function extractNewSettings(input: {
     { action: 'extractNewSettings', ...input },
     120_000,
   )
+}
+
+
+/* ============================================================
+   v18.9 识海语义解读：把一条转述摘要交给模型判断「到底在表达什么」
+   - 只发送识海 content（不是屏幕原文/截图），响应缓存进 MemoryItem.insight
+   ============================================================ */
+export function interpretObservation(input: {
+  content: string
+  tags?: string[]
+  source?: string
+  emotion?: string
+}) {
+  return callLLM<MemoryInsight>({ action: 'obsInterpret', ...input }, 120_000)
 }
