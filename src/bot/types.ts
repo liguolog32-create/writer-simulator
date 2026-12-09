@@ -137,6 +137,8 @@ export interface BotState {
   memories: MemoryItem[]
   /** 观察摘要是否允许外发给 LLM（用户 2026-10-14 已确认允许；关掉则 observed 记忆只留本地） */
   allowObservedToCloud: boolean
+  /** v18.9：新观察记忆出现时自动做 AI 语义解读；缺省 true（旧数据兼容） */
+  autoInsight?: boolean
   /** 对话轮次（用于漂移自检节奏） */
   chatCount: number
   /**

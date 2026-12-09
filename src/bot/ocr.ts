@@ -82,6 +82,10 @@ export const ASCII_WORD_RE = /^[A-Za-z0-9'.,%+\-/]+$/
 
 /** 图像预处理开关：置 false 可 A/B 对比，退回旧的 1:1 贴图像素行为 */
 export const OCR_PREPROCESS = true
+/** v18.9：截图清晰度优先 —— OCR 输入最长边上限从 3200 提到 3840，
+ *  总像素上限从 12MP 提到 16MP，尽量保留 2.5K/4K 屏的小字笔画。 */
+export const OCR_MAX_EDGE = 3840
+export const OCR_MAX_PIXELS = 16_000_000
 
 /**
  * 解析 tesseract TSV，只取 level===5 的词行。
@@ -271,8 +275,8 @@ function toCanvas(image: ImageData): HTMLCanvasElement {
   sctx.putImageData(image, 0, 0)
 
   // 小/中尺寸画面强制约 2× 放大（实测小字可读性全靠 2×，分条带切图无效）；
-  // 同时受最长边 3200 与总像素 12MP 双重上限约束，大屏不盲目放大。
-  const k = Math.max(1, Math.min(2, 3200 / Math.max(w, h), Math.sqrt(12_000_000 / (w * h))))
+  // v18.9：上限放宽到最长边 3840 / 16MP，尽量保留高分辨率屏的小字。
+  const k = Math.max(1, Math.min(2, OCR_MAX_EDGE / Math.max(w, h), Math.sqrt(OCR_MAX_PIXELS / (w * h))))
   const tw = Math.max(1, Math.round(w * k))
   const th = Math.max(1, Math.round(h * k))
 

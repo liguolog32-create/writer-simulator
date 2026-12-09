@@ -31,6 +31,7 @@ import {
 import { broadcastOutcome } from '../bot/botEvents'
 import {
   clearLocalObservations,
+  getCaptureInfo,
   getLocalStats,
   getObserveState,
   isObserving,
@@ -45,7 +46,7 @@ import { parseWordInput, PRIVATE_DICT_LIMIT, readPrivateDict, writePrivateDict, 
 import { getSession, getToken, isLocalOnly } from '../lib/session'
 import { interpretObservation } from '../lib/llmClient'
 
-const EMPTY_BOT: BotState = { persona: null, memories: [], allowObservedToCloud: true, chatCount: 0 }
+const EMPTY_BOT: BotState = { persona: null, memories: [], allowObservedToCloud: true, autoInsight: true, chatCount: 0 }
 
 const LAYER_LABEL: Record<MemoryItem['layer'], string> = {
   episodic: '情景',
@@ -85,6 +86,8 @@ export function RobotPage() {
   /** 观察会话是长命的（可能开几小时），异步回调里必须读最新的 bot，否则会把会话中途的聊天更新覆盖掉 */
   const botRef = useRef(bot)
   botRef.current = bot
+  /** v18.9：观察循环是长命回调，自动解读通过 ref 调用最新实现 */
+  const autoInsightRef = useRef<(m: MemoryItem) => void>(() => {})
 
   // v10.67：对话 / 写作 / 价值主张判定逻辑抽到 useBotChat（与悬浮小面板共用一份实现）
   const chat = useBotChat()
@@ -97,6 +100,8 @@ export function RobotPage() {
     chars: 0,
     oldestAt: null,
   })
+  /** v18.9：捕获源分辨率，便于确认不是把一个小窗口截糊了 */
+  const [captureInfo, setCaptureInfo] = useState(() => getCaptureInfo())
   /** v18.9：识海 AI 语义解读的逐条忙碌态 / 批量进度 */
   const [insightBusy, setInsightBusy] = useState<Record<string, boolean>>({})
   const [insightBatch, setInsightBatch] = useState(false)
@@ -297,6 +302,14 @@ export function RobotPage() {
     void refreshLocalStats()
   }, [refreshLocalStats, obsState])
 
+  useEffect(() => {
+    if (obsState !== 'on') return
+    const tick = () => setCaptureInfo(getCaptureInfo())
+    tick()
+    const timer = window.setInterval(tick, 1500)
+    return () => window.clearInterval(timer)
+  }, [obsState])
+
   /* ============ 出生：第一次进来长出人格 ============ */
   const birth = useCallback(
     (seed?: number) => {
@@ -374,11 +387,16 @@ export function RobotPage() {
         const claimRes = dup
           ? { hit: false, state: cur.value ?? createValueState(), note: '', outcome: undefined }
           : processObservedClaim(cur.value ?? createValueState(), d.memory.content)
+        const newMemory = d.memory
         saveBot({
           ...cur,
-          memories: [...cur.memories, d.memory],
+          memories: [...cur.memories, newMemory],
           value: claimRes.hit ? claimRes.state : (cur.value ?? claimRes.state),
         })
+        // v18.9：新卡片一出现就自动语义解读（只发转述摘要；不阻塞观察循环）
+        if (cur.autoInsight !== false && newMemory) {
+          window.setTimeout(() => autoInsightRef.current(newMemory), 400)
+        }
         if (claimRes.hit && claimRes.outcome) {
           broadcastOutcome(claimRes.outcome, Date.now())
           setNote(`${d.reason} · 它对看到的内容有了触动：${claimRes.note}`)
@@ -478,6 +496,11 @@ export function RobotPage() {
     },
     [insightCloudReady, saveBot, setNote],
   )
+
+  // 观察回调是长命的，必须通过 ref 拿到最新的 interpretOne
+  autoInsightRef.current = (m: MemoryItem) => {
+    void interpretOne(m, true)
+  }
 
   const interpretAll = async () => {
     if (insightBatch) return
@@ -681,6 +704,14 @@ export function RobotPage() {
             🧠 {insightBatch ? '解读中…' : `智能解读（${insightUnread}）`}
           </button>
           {insightProgress && <span className="bot-chip">{insightProgress}</span>}
+          <label className="bot-auto-insight" title="新观察到的记忆一出现就自动读懂；只发转述摘要，不发截图/OCR 原文">
+            <input
+              type="checkbox"
+              checked={bot.autoInsight !== false}
+              onChange={e => saveBot({ ...bot, autoInsight: e.target.checked })}
+            />
+            新记忆自动读懂
+          </label>
           {/* v10.75：把观察开关直接放到识海边上 —— 开着它，这一栏才会长出新的记忆 */}
           <button
             className="ghost-btn"
@@ -1084,6 +1115,18 @@ export function RobotPage() {
           本机已存 <strong>{localStats.count}</strong> 条 / {localStats.chars} 字
           {localStats.oldestAt ? `（最早 ${new Date(localStats.oldestAt).toLocaleString('zh-CN')}）` : ''} · 72 小时自动清空
         </p>
+        {obsState === 'on' && (
+          <p className={`bot-hint bot-capture-info ${captureInfo.width > 0 && captureInfo.width < 1600 ? 'is-low' : ''}`}>
+            {captureInfo.width > 0
+              ? `本机截图源分辨率：${captureInfo.width} × ${captureInfo.height} 像素`
+              : '正在读取本机截图源分辨率…'}
+            {captureInfo.width > 0 && captureInfo.width < 1600
+              ? ' · 源窗口偏小，小字容易糊；建议放大窗口或选择整屏'
+              : captureInfo.width >= 2560
+                ? ' · 已按高分辨率捕获'
+                : ''}
+          </p>
+        )}
 
         <div className="bot-privacy-row">
           <label className="bot-switch">

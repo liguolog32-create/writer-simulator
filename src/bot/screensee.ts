@@ -73,7 +73,7 @@ export const FORCE_OCR_MS = 45_000
 /** 两次认字之间的最小间隔：杜绝 ~4.6s 一帧的灌水 */
 export const MIN_CAPTURE_GAP_MS = 10_000
 /** 抽帧最长边上限：不再压到 1280 把字压糊 */
-export const MAX_OCR_EDGE = 2560
+export const MAX_OCR_EDGE = 3840
 /** Tesseract MeanTextConf 下限：低于它直接丢弃这一帧 */
 export const MIN_OCR_CONFIDENCE = 45
 /** 文本质量下限：低于它判为 OCR 噪声 */
@@ -360,6 +360,17 @@ let session: {
 } | null = null
 let state: ObserveState = 'off'
 
+/** v18.9：捕获清晰度诊断（给 UI 显示源分辨率，便于判断是不是用户选了个小窗口） */
+export interface CaptureInfo {
+  width: number
+  height: number
+  label: string
+}
+let captureInfo: CaptureInfo = { width: 0, height: 0, label: '' }
+export function getCaptureInfo(): CaptureInfo {
+  return { ...captureInfo }
+}
+
 const setState = (s: ObserveState, onStateChange?: (s: ObserveState) => void) => {
   state = s
   onStateChange?.(s)
@@ -385,10 +396,25 @@ export async function startObservation(opts: ObserveOptions = {}): Promise<void>
       throw new Error('当前浏览器不支持屏幕捕获（需要 Chrome/Edge/Safari 14+）')
     }
     // 只要视频，不要音频：我们要的是「看到」，不是「听到」
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 1 },
+    // v18.9：显式请求高分辨率 + 不缩放，尽量拿到源窗口/屏幕的原生像素；拿不到就退回基础约束。
+    const highQuality = {
+      video: {
+        frameRate: { ideal: 2, max: 4 },
+        width: { ideal: 4096, max: 7680 },
+        height: { ideal: 2304, max: 4320 },
+        resizeMode: 'none',
+      },
       audio: false,
-    })
+    } as unknown as DisplayMediaStreamOptions
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia(highQuality)
+    } catch {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 2, max: 4 } },
+        audio: false,
+      })
+    }
     const video = document.createElement('video')
     video.srcObject = stream
     video.muted = true
@@ -399,6 +425,33 @@ export async function startObservation(opts: ObserveOptions = {}): Promise<void>
       'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none;z-index:-1'
     document.body.appendChild(video)
     await video.play().catch(() => undefined)
+    const captureTrack = stream.getVideoTracks()[0]
+    try {
+      // 提示浏览器：这是文字/细节优先的屏幕画面，不要为了流畅度牺牲清晰度
+      if (captureTrack) captureTrack.contentHint = 'detail'
+    } catch {
+      /* 部分浏览器不支持 contentHint，不影响捕获 */
+    }
+    captureInfo = { ...captureInfo, label: captureTrack?.label || '屏幕' }
+    const updateCaptureSize = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        captureInfo = { ...captureInfo, width: video.videoWidth, height: video.videoHeight, label: captureTrack?.label || '屏幕' }
+      }
+    }
+    updateCaptureSize()
+    video.addEventListener('loadedmetadata', updateCaptureSize)
+    video.addEventListener('resize', updateCaptureSize)
+    // 尽量把轨道约束推到请求的分辨率（部分浏览器会忽略；不阻断流程）
+    try {
+      await captureTrack?.applyConstraints({
+        width: { ideal: 4096 },
+        height: { ideal: 2304 },
+        frameRate: { ideal: 2, max: 4 },
+      } as MediaTrackConstraints)
+    } catch {
+      /* 浏览器不支持/拒绝：沿用实际捕获分辨率 */
+    }
+    window.setTimeout(updateCaptureSize, 800)
 
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
@@ -453,6 +506,9 @@ async function captureFrame(
       const cap = new ImageCaptureCtor(track)
       const frame: ImageBitmap = await cap.grabFrame()
       grabbed = frame
+      if (frame.width && frame.height) {
+        captureInfo = { ...captureInfo, width: frame.width, height: frame.height }
+      }
       const scaled: ImageBitmap = await createImageBitmap(frame)
       copy = scaled
       const scale = Math.min(1, MAX_OCR_EDGE / Math.max(scaled.width, scaled.height))
@@ -473,6 +529,7 @@ async function captureFrame(
   const vw = video.videoWidth
   const vh = video.videoHeight
   if (!vw || !vh) return ctx.createImageData(1, 1)
+  captureInfo = { ...captureInfo, width: vw, height: vh }
   const scale = Math.min(1, MAX_OCR_EDGE / Math.max(vw, vh))
   canvas.width = Math.max(1, Math.round(vw * scale))
   canvas.height = Math.max(1, Math.round(vh * scale))
