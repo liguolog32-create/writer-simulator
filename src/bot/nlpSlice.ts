@@ -31,6 +31,9 @@ export interface SliceResult {
   keySpeakers?: string[]
   /** v10.93：主区内的切出词（仅主区偏好生效时产出；words/entities/topics 仍保持全量口径） */
   regionWords?: string[]
+  /** v18.10：整屏可读行的最大连续摘录（含跨单元/跨轮次，上限 1200 字）。
+   *  用户要求“能识别满 1200 就保留满 1200”，用于长文章/长段落。 */
+  fullText: string
   /** v10.94：完整度达标的「整体单元」（仅 constrain 时产出）——一条推文/一段消息/一段文章 */
   wholeUnit?: { text: string; score: number; speaker?: string; words: string[] }
   /** v10.94：constrain 且整屏找不到达标单元 → true（宁可漏记不错记）；无几何不产出 */
@@ -463,7 +466,7 @@ export function sliceScreenText(
   domRegions?: number[],
 ): SliceResult {
   const empty = (lines: number, words: number): SliceResult => ({
-    words: [], phrases: [], keyLine: '', keyText: '', persons: [], entities: [], topics: [],
+    words: [], phrases: [], keyLine: '', keyText: '', fullText: '', persons: [], entities: [], topics: [],
     score: 0, valid: false,
     stats: { lines, keptLines: 0, words, keptWords: 0 },
   })
@@ -642,6 +645,15 @@ export function sliceScreenText(
   ].slice(0, MAX_TOPICS)
   const persons = detectPersons(rawLines, new Set(validEntries.map(p => p.line)))
 
+  // v18.10：整屏可读行的最大连续摘录；不再只看 keyLine 附近的 ±4 行/单元边界。
+  // 仍然只取通过可读性/词数/UI 闸的行，并受 1200 字上限；有几何时按原始 OCR 行序拼接。
+  const fullText = validEntries
+    .slice()
+    .sort((a, b) => a.ri - b.ri)
+    .map(p => p.line)
+    .join('\n')
+    .slice(0, MAX_KEYTEXT_CHARS)
+
   const valid =
     keptWords >= MIN_KEPT_WORDS &&
     keptLines >= MIN_KEPT_LINES &&
@@ -756,7 +768,7 @@ export function sliceScreenText(
   }
 
   return {
-    words, phrases, keyLine, keyText, persons, entities, topics, score, valid,
+    words, phrases, keyLine, keyText, fullText, persons, entities, topics, score, valid,
     ...(regionWords ? { regionWords } : {}),
     ...(keySpeakers ? { keySpeakers } : {}),
     ...(wholeUnit ? { wholeUnit } : {}),

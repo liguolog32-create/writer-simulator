@@ -547,11 +547,11 @@ export function digestScene(
       : scene.speakers.slice(0, 3),
     topics: slice.topics.slice(0, 6),
     entities: slice.entities.slice(0, 6),
-    // v10.94：gist 优先取达标整体单元；v18.10 长文场景取更完整的 keyText
+    // v10.94：gist 优先取达标整体单元；v18.10 取三者中最长的摘录（fullText / keyText / 单元）
     gist:
-      (slice.keyText || '').length > (slice.wholeUnit?.text || '').length
-        ? slice.keyText
-        : slice.wholeUnit?.text ?? slice.keyText ?? slice.keyLine ?? scene.gist,
+      [slice.fullText, slice.keyText, slice.wholeUnit?.text, slice.keyLine, scene.gist]
+        .filter(Boolean)
+        .sort((a, b) => String(b).length - String(a).length)[0] as string,
     mood: summary.mood,
   }
 }
@@ -621,13 +621,17 @@ export function ingestObserved(
   const wu = slice.wholeUnit
   const cutList = wu ? wu.words : (slice.regionWords ?? slice.words)
   const cut = cutList.length ? `（切出：${cutList.slice(0, 5).join('、')}）` : ''
-  // v18.10：keyText 比“单个整体单元”更长时优先 keyText，保留长文上下文
+  // v18.10（用户 2026-12-10 强制要求）：能识别多少就保留多少，上限 1200 字。
+  // 取 fullText / keyText / 整体单元三者中最长的，不再被单个单元边界卡在几百字。
   const key =
-    (slice.keyText || '').length > (wu?.text || '').length
-      ? slice.keyText
-      : wu?.text || slice.keyText || slice.keyLine
+    [slice.fullText, slice.keyText, wu?.text]
+      .filter(Boolean)
+      .sort((a, b) => String(b).length - String(a).length)[0] || slice.keyLine
   let content: string
-  if (wu && wu.speaker) {
+  if (key.length >= 500) {
+    // v18.10：整屏可读文字很长时，明确标为“长文摘录”，不要被 chat/article 模板误标成一句对话
+    content = `读到一段长文，摘录：「${key}」${cut}。`
+  } else if (wu && wu.speaker) {
     content = `屏幕上的对话里，${wu.speaker}说到「${key}」${cut}。`
   } else if (wu) {
     content = `读到：「${key}」${cut}。`
