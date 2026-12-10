@@ -270,6 +270,8 @@ export interface IngestDecision {
   keep: boolean
   reason: string
   memory?: MemoryItem
+  /** v18.11：同一屏可能切出多个独立内容块，各自一条记忆 */
+  memories?: MemoryItem[]
 }
 
 /** 观察摘要的文字质量下限：低于此值视为 OCR 噪声（与 screensee 的 MIN_TEXT_QUALITY 对齐） */
@@ -592,86 +594,72 @@ export function ingestObserved(
     return { keep: false, reason: '整屏没有完整度达标的整体单元（no-whole-unit），宁缺毋滥不记' }
   }
 
-  // 去重键换成**场景本身**（谁在说 + 要点开头），不再用话题词典 ——
-  // 原来所有屏幕内容都撞在同一个话题上，20 分钟内只记得住一句话。
-  const sceneKey = `${scene.kind}:${scene.name || scene.speakers.join(',') || scene.title || slice.topics[0] || ''}:${scene.gist.slice(0, 12)}`
-  const sceneTag = `场景:${sceneKey}`
-  const dup = memories.find(
-    m => m.source === 'observed' && m.tags.includes(sceneTag) && nowMs - Date.parse(m.createdAt) < 20 * 60 * 1000,
-  )
-  if (dup) {
-    return {
-      keep: false,
-      reason: `20 分钟内已经记过这一幕了（${scene.kind === 'chat' ? '同一段对话' : scene.kind === 'article' ? '同一篇文章' : '同一屏内容'}），不重复记`,
-    }
-  }
-
-  // ⚠️ 隔离硬规则（用户 2026-10-14）：进识海的只能是「摘要」，
-  // 不能是屏幕原文 —— 原文只在本机 IndexedDB（screensee.ts），
-  // 而记忆条目会随 AppState 上云，写进原文就等于外传。
-  // v10.75：摘要从"只有情绪"升级为"要点转述"，
-  // 这是用户 2026-11-06 的要求 —— 它要从其他人的发言和文章里形成认知。
-  // v10.82：content 反映切片产出（keyLine + 切出的词），不再用整屏词典拼模板。
-  // v10.90（用户 2026-11-09：识海要能反映浏览时到底在浏览什么）：content 升级为
-  // 段落级摘录 keyText —— 以信息量最高行为中心、前后各扩 4 行合并（≤MAX_KEYTEXT_CHARS 字），
-  // 解决"抓取的句子往往不完全"；keyLine（单行 ≤48 字）仍是兜底。两者均为转述白名单。
-  // v10.94 整元收录：有达标整体单元时 key/cut/模板全跟着单元走
-  //（speaker 存在 → chat 模板；无 speaker 的完整段落 →「读到：」模板）；
-  // 无几何（wholeUnit undefined）→ 走 v10.93 原逻辑，逐字节不变。
-  const wu = slice.wholeUnit
-  const cutList = wu ? wu.words : (slice.regionWords ?? slice.words)
-  const cut = cutList.length ? `（切出：${cutList.slice(0, 5).join('、')}）` : ''
-  // v18.10（用户 2026-12-10 强制要求）：能识别多少就保留多少，上限 1200 字。
-  // 取 fullText / keyText / 整体单元三者中最长的，不再被单个单元边界卡在几百字。
-  const key =
-    [slice.fullText, slice.keyText, wu?.text]
+  // 去重键换成**场景本身**（谁在说 + 要点开头）。v18.11：先切独立内容块，
+  // 每个块单独去重、单独建记忆，绝不把同屏多张卡片揉成一条。
+  const baseWho = scene.name || scene.speakers.join(',') || scene.title || slice.topics[0] || ''
+  const fallbackKey =
+    [slice.fullText, slice.keyText, slice.wholeUnit?.text]
       .filter(Boolean)
       .sort((a, b) => String(b).length - String(a).length)[0] || slice.keyLine
-  let content: string
-  if (key.length >= 500) {
-    // v18.10：整屏可读文字很长时，明确标为“长文摘录”，不要被 chat/article 模板误标成一句对话
-    content = `读到一段长文，摘录：「${key}」${cut}。`
-  } else if (wu && wu.speaker) {
-    content = `屏幕上的对话里，${wu.speaker}说到「${key}」${cut}。`
-  } else if (wu) {
-    content = `读到：「${key}」${cut}。`
-  } else if (scene.kind === 'chat') {
-    const many = slice.persons.length >= 2
-    // v10.93：who 同区对齐 —— keySpeakers 存在且非空时优先（宁可「有人」也不张冠李戴）
-    const whoSrc =
-      slice.keySpeakers && slice.keySpeakers.length ? slice.keySpeakers : slice.persons
-    const who = whoSrc.length ? whoSrc.slice(0, 2).join('、') : '有人'
-    content = `屏幕上的${many ? '群聊' : '对话'}里，${who}说到「${key}」${cut}。`
-  } else if (scene.kind === 'article') {
-    content = `读到：「${key}」${cut}。`
-  } else if (scene.kind === 'profile') {
-    content = `读到：「${key}」${cut}。`
-  } else {
-    content = `屏幕内容读到「${key}」${cut}。`
-  }
-
-  // sceneTag 固定在 index 1（marker 之后、切片词之前）：无论切片词有多少，
-  // 它都不会被末尾的 slice(0,8) 挤掉，20 分钟去重（m.tags.includes(sceneTag)）永远成立。
+  const rawBlocks = slice.blocks.length
+    ? slice.blocks
+    : [{ text: fallbackKey, start: 0, end: 0, score: slice.score, words: slice.regionWords ?? slice.words }]
+  const blocks = rawBlocks.filter(b => (b.text || '').trim().length >= 8)
+  const memoriesOut: MemoryItem[] = []
   const sliceTags = [...slice.persons, ...slice.entities, ...slice.topics]
-  const memory = createMemory({
-    content,
-    layer: 'episodic',
-    source: 'observed',
-    confidence: 0.55, // OCR 可能认错，置信度给低
-    importance: clamp01(0.2 + slice.score * 0.5 + (scene.kind === 'article' ? 0.1 : 0)),
-    identity: clamp01(0.15 + slice.topics.length * 0.05),
-    valence: summary.valence,
-    arousal: Math.min(1, 0.3 + Math.abs(summary.valence) * 0.5),
-    emotion: summary.mood,
-    // 「切片:N词」是给 UI 的契约：tags 里带这个前缀的就是新的切片记忆。
-    // 其后只放切片产出（人名/实体/话题），不再塞整屏词典命中的词。
-    tags: [
-      `切片:${slice.stats.keptWords}词`,
-      sceneTag,
-      ...sliceTags,
-    ].slice(0, 8),
-    at: new Date(nowMs).toISOString(),
-  })
+  for (const b of blocks) {
+    const key = b.text
+    const blockKey = `${scene.kind}:${baseWho}:${key.slice(0, 12)}`
+    const blockTag = `场景:${blockKey}`
+    const dup = memories.find(
+      m =>
+        m.source === 'observed' &&
+        m.tags.includes(blockTag) &&
+        nowMs - Date.parse(m.createdAt) < 20 * 60 * 1000,
+    )
+    if (dup) continue
+
+    const cutList = b.words.length ? b.words : slice.wholeUnit?.words ?? slice.regionWords ?? slice.words
+    const cut = cutList.length ? `（切出：${cutList.slice(0, 5).join('、')}）` : ''
+    let content: string
+    if (key.length >= 500) {
+      content = `读到一段长文，摘录：「${key}」${cut}。`
+    } else if (b.speaker) {
+      content = `屏幕上的对话里，${b.speaker}说到「${key}」${cut}。`
+    } else if (scene.kind === 'chat') {
+      const many = slice.persons.length >= 2
+      const whoSrc = slice.keySpeakers && slice.keySpeakers.length ? slice.keySpeakers : slice.persons
+      const who = whoSrc.length ? whoSrc.slice(0, 2).join('、') : '有人'
+      content = `屏幕上的${many ? '群聊' : '对话'}里，${who}说到「${key}」${cut}。`
+    } else if (scene.kind === 'article') {
+      content = `读到：「${key}」${cut}。`
+    } else if (scene.kind === 'profile') {
+      content = `读到：「${key}」${cut}。`
+    } else {
+      content = `屏幕内容读到「${key}」${cut}。`
+    }
+    memoriesOut.push(
+      createMemory({
+        content,
+        layer: 'episodic',
+        source: 'observed',
+        confidence: 0.55,
+        importance: clamp01(0.2 + slice.score * 0.5 + (scene.kind === 'article' ? 0.1 : 0)),
+        identity: clamp01(0.15 + slice.topics.length * 0.05),
+        valence: summary.valence,
+        arousal: Math.min(1, 0.3 + Math.abs(summary.valence) * 0.5),
+        emotion: summary.mood,
+        tags: [`切片:${slice.stats.keptWords}词`, blockTag, ...sliceTags].slice(0, 8),
+        at: new Date(nowMs).toISOString(),
+      }),
+    )
+  }
+  if (!memoriesOut.length) {
+    return {
+      keep: false,
+      reason: `20 分钟内已经记过这屏的内容块了（${scene.kind === 'chat' ? '同一段对话' : scene.kind === 'article' ? '同一篇文章' : '同一屏内容'}），不重复记`,
+    }
+  }
   const label =
     scene.kind === 'profile'
       ? `「${scene.name}」的资料页`
@@ -680,7 +668,12 @@ export function ingestObserved(
         : scene.kind === 'article'
           ? `长文${scene.title ? `《${scene.title}》` : ''}`
           : '屏幕内容'
-  return { keep: true, reason: `记下了：${label}`, memory }
+  return {
+    keep: true,
+    reason: memoriesOut.length > 1 ? `记下了 ${memoriesOut.length} 个独立内容块（${label}）` : `记下了：${label}`,
+    memory: memoriesOut[0],
+    memories: memoriesOut,
+  }
 }
 
 /* ------------------------------ 工具 ------------------------------ */

@@ -12,6 +12,17 @@
  * 所以：只在「有效可读行」里取词/取话题，单字、停用词、UI chrome 一律剔除。
  */
 
+export interface SliceBlock {
+  /** 块内可读文字（≤1200字） */
+  text: string
+  /** 块起始/结束 raw line 下标（调试用） */
+  start: number
+  end: number
+  score: number
+  speaker?: string
+  words: string[]
+}
+
 export interface SliceResult {
   /** 信息词（去重、按词频排序，最多 12） */
   words: string[]
@@ -34,6 +45,9 @@ export interface SliceResult {
   /** v18.10：整屏可读行的最大连续摘录（含跨单元/跨轮次，上限 1200 字）。
    *  用户要求“能识别满 1200 就保留满 1200”，用于长文章/长段落。 */
   fullText: string
+  /** v18.11：按版面/垂直间距/feed 分隔切出的独立内容块。
+   *  同一页面同时有多张卡片/多栏内容时，不能把它们揉成一条记忆。 */
+  blocks: SliceBlock[]
   /** v10.94：完整度达标的「整体单元」（仅 constrain 时产出）——一条推文/一段消息/一段文章 */
   wholeUnit?: { text: string; score: number; speaker?: string; words: string[] }
   /** v10.94：constrain 且整屏找不到达标单元 → true（宁可漏记不错记）；无几何不产出 */
@@ -466,7 +480,7 @@ export function sliceScreenText(
   domRegions?: number[],
 ): SliceResult {
   const empty = (lines: number, words: number): SliceResult => ({
-    words: [], phrases: [], keyLine: '', keyText: '', fullText: '', persons: [], entities: [], topics: [],
+    words: [], phrases: [], keyLine: '', keyText: '', fullText: '', blocks: [], persons: [], entities: [], topics: [],
     score: 0, valid: false,
     stats: { lines, keptLines: 0, words, keptWords: 0 },
   })
@@ -654,6 +668,77 @@ export function sliceScreenText(
     .join('\n')
     .slice(0, MAX_KEYTEXT_CHARS)
 
+  // v18.11：独立内容块。用户实测：一个页面同时显示多张卡片/多栏文章，
+  // 直接把整屏拼成 fullText 会把完全无关的内容揉成一条记忆。
+  // 切块依据（有哪个用哪个）：版面 region 变化、垂直大间距、feed 元数据行分隔。
+  const ordered = validEntries.slice().sort((a, b) => a.ri - b.ri)
+  const heights = lines
+    ? ordered
+        .map(p => lines[p.ri]?.h || 0)
+        .filter(h => h > 0)
+        .sort((a, b) => a - b)
+    : []
+  const medianH = heights.length
+    ? heights.length % 2
+      ? heights[(heights.length - 1) / 2]
+      : (heights[heights.length / 2 - 1] + heights[heights.length / 2]) / 2
+    : 0
+  const blocks: SliceBlock[] = []
+  let curBlock: typeof ordered = []
+  const pushBlock = () => {
+    if (!curBlock.length) return
+    const txt = curBlock
+      .map(p => p.line)
+      .join('\n')
+      .slice(0, MAX_KEYTEXT_CHARS)
+    if (txt.trim()) {
+      const words = rankByCount(curBlock.flatMap(p => p.words), MAX_WORDS)
+      blocks.push({
+        text: txt,
+        start: curBlock[0].ri,
+        end: curBlock[curBlock.length - 1].ri,
+        score: Math.min(1, 0.25 + txt.length / 1200),
+        ...(unitSpeakerOf(txt) ? { speaker: unitSpeakerOf(txt)! } : {}),
+        words,
+      })
+    }
+    curBlock = []
+  }
+  for (const p of ordered) {
+    if (curBlock.length) {
+      const prev = curBlock[curBlock.length - 1]
+      const regionBreak = Boolean(regions && regionOf(p.ri) !== regionOf(prev.ri))
+      let gapBreak = false
+      let metaBreak = false
+      if (regions) {
+        for (let k = prev.ri + 1; k < p.ri; k++) if (isFeedMetaLine(rawLines[k])) metaBreak = true
+      }
+      if (lines) {
+        const a = lines[prev.ri]
+        const b = lines[p.ri]
+        if (a && b) {
+          const gap = b.y - (a.y + a.h)
+          // 相邻正文行一般 <1 行高；卡片/区块之间通常明显更大；没有高度时退回 36px 阈值
+          gapBreak = gap > Math.max(36, medianH * 2.2)
+          // 新卡片标题/独立起始行 + 明显换段
+          if (!gapBreak && isUnitStartLine(p.line) && gap > medianH * 1.2) gapBreak = true
+        }
+      }
+      if (regionBreak || gapBreak || metaBreak) pushBlock()
+    }
+    curBlock.push(p)
+  }
+  pushBlock()
+  // 只保留有实际内容的块；最多 4 块，避免一个满屏 feed 生成几十条记忆
+  const blockCandidates = blocks.filter(b => b.text.trim().length >= 24)
+  if (blockCandidates.length > 4) {
+    blockCandidates.sort((a, b) => b.text.length - a.text.length)
+    blockCandidates.length = 4
+    blockCandidates.sort((a, b) => a.start - b.start)
+  }
+  blocks.length = 0
+  blocks.push(...blockCandidates)
+
   const valid =
     keptWords >= MIN_KEPT_WORDS &&
     keptLines >= MIN_KEPT_LINES &&
@@ -768,7 +853,7 @@ export function sliceScreenText(
   }
 
   return {
-    words, phrases, keyLine, keyText, fullText, persons, entities, topics, score, valid,
+    words, phrases, keyLine, keyText, fullText, blocks, persons, entities, topics, score, valid,
     ...(regionWords ? { regionWords } : {}),
     ...(keySpeakers ? { keySpeakers } : {}),
     ...(wholeUnit ? { wholeUnit } : {}),

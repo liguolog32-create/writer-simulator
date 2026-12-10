@@ -407,7 +407,8 @@ export function RobotPage() {
         // 摄入闸门：先判值不值得记，再决定要不要成为记忆（**读最新状态**，别用旧闭包）
         const cur = botRef.current
         const d = ingestObserved(cur.memories, text, summary as LocalSummary, undefined, lines, domRegions ?? undefined)
-        if (!d.keep || !d.memory) {
+        const fresh = d.memories?.length ? d.memories : d.memory ? [d.memory] : []
+        if (!d.keep || !fresh.length) {
           setNote(`看到了但没记：${d.reason}`)
           return
         }
@@ -429,31 +430,33 @@ export function RobotPage() {
         }
         // v18.7 观察链：正式入识海的摘要才判人格（上面外发关闭分支只留本机、不判）；
         // 签名去重防同一段屏幕内容反复刺激三观。保持回调轻量（45s 一拍，无异步/重计算）。
-        const sig = d.memory.content.slice(0, 80)
+        // v18.11：一屏可能切出多个独立内容块，一次写多条记忆；不再把它们揉成一条
+        const sig = fresh.map(m => m.content.slice(0, 80)).join(' | ')
         const seen = seenClaimSigs.current
         const dup = seen.includes(sig)
         if (!dup) {
           seen.push(sig)
           if (seen.length > 50) seen.splice(0, seen.length - 50)
         }
+        const claimText = fresh.map(m => m.content).join('\n').slice(0, 600)
         const claimRes = dup
           ? { hit: false, state: cur.value ?? createValueState(), note: '', outcome: undefined }
-          : processObservedClaim(cur.value ?? createValueState(), d.memory.content)
-        const newMemory = d.memory
+          : processObservedClaim(cur.value ?? createValueState(), claimText)
         saveBot({
           ...cur,
-          memories: [...cur.memories, newMemory],
+          memories: [...cur.memories, ...fresh],
           value: claimRes.hit ? claimRes.state : (cur.value ?? claimRes.state),
         })
-        // v18.10：新卡片的本机截图预览（仅内存；供核对 OCR 前画面是否清晰）
-        if (newMemory && image) {
+        // v18.10：新卡片的本机截图预览（仅内存；一块截图只生成一次，挂到本屏每条新记忆）
+        if (image) {
           window.setTimeout(() => {
             try {
               const p = imageDataToPreview(image, 900)
               setShots(prev => {
-                const next = { ...prev, [newMemory.id]: { ...p, at: new Date().toISOString() } }
+                const next = { ...prev }
+                for (const m of fresh) next[m.id] = { ...p, at: new Date().toISOString() }
                 const keys = Object.keys(next)
-                if (keys.length > 24) delete next[keys[0]]
+                while (keys.length > 24) delete next[keys.shift()!]
                 return next
               })
             } catch {
@@ -461,9 +464,9 @@ export function RobotPage() {
             }
           }, 0)
         }
-        // v18.9：新卡片一出现就自动语义解读（只发转述摘要；不阻塞观察循环）
-        if (cur.autoInsight !== false && newMemory) {
-          window.setTimeout(() => autoInsightRef.current(newMemory), 400)
+        // v18.9：每条新卡片都自动语义解读（只发转述摘要；不阻塞观察循环）
+        if (cur.autoInsight !== false) {
+          for (const m of fresh) window.setTimeout(() => autoInsightRef.current(m), 400)
         }
         if (claimRes.hit && claimRes.outcome) {
           broadcastOutcome(claimRes.outcome, Date.now())
