@@ -51,10 +51,10 @@ export const MAX_PERSONS = 3
 export const MAX_KEYLINE_CHARS = 48
 /** v10.90（用户明确要求升级）：识海要能反映「浏览时到底在浏览什么」，
  *  keyLine 的单行短语不够 —— 合并相邻有效行为段落级摘录。
- *  v18.10（用户 2026-12-10 反馈“截图里一大段话只记了一小段”）：上限从 220 提到 800，
+ *  v18.10（用户 2026-12-10 反馈“截图里一大段话只记了一小段”）：上限从 220 提到 1200，
  *  让文章/长段落能保留更完整的上下文；仍是白名单摘录（有上限、过闸门），
  *  截图与 OCR 全文依旧只在本机，只有这段摘录随识海同步。 */
-export const MAX_KEYTEXT_CHARS = 800
+export const MAX_KEYTEXT_CHARS = 1200
 /** v10.91：keyText 邻居合并的最低实词覆盖率 —— OCR 乱串（如「黄广内允轨学」切不出实词）
  *  视为段落断裂，不并进摘录。正常中文在 jieba 下 ≥0.5，乱串 <0.25。 */
 export const MIN_NEIGHBOR_COVERAGE = 0.3
