@@ -50,9 +50,11 @@ export const MAX_PERSONS = 3
 /** 隔离硬规则：keyLine 只留短语级转述，绝不把整段原文带进上云的 content */
 export const MAX_KEYLINE_CHARS = 48
 /** v10.90（用户明确要求升级）：识海要能反映「浏览时到底在浏览什么」，
- *  keyLine 的单行短语不够 —— 合并相邻有效行为段落级摘录，上限 220 字。
- *  这仍然是白名单摘录（有上限、过闸门），截图与 OCR 全文依旧只在本机。 */
-export const MAX_KEYTEXT_CHARS = 220
+ *  keyLine 的单行短语不够 —— 合并相邻有效行为段落级摘录。
+ *  v18.10（用户 2026-12-10 反馈“截图里一大段话只记了一小段”）：上限从 220 提到 800，
+ *  让文章/长段落能保留更完整的上下文；仍是白名单摘录（有上限、过闸门），
+ *  截图与 OCR 全文依旧只在本机，只有这段摘录随识海同步。 */
+export const MAX_KEYTEXT_CHARS = 800
 /** v10.91：keyText 邻居合并的最低实词覆盖率 —— OCR 乱串（如「黄广内允轨学」切不出实词）
  *  视为段落断裂，不并进摘录。正常中文在 jieba 下 ≥0.5，乱串 <0.25。 */
 export const MIN_NEIGHBOR_COVERAGE = 0.3

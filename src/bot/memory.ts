@@ -531,7 +531,9 @@ export function digestScene(
   const slice = sliceScreenText(text, summary.topics, lines, domRegions)
   if (!slice.valid) return null
   // v10.94 整元收录：constrain 时整屏找不到完整度达标的整体单元 → 不产摘要
-  if (slice.noWholeUnit) return null
+  // v18.10：如果 keyText 已经是一段足够长的完整上下文（文章/长段落），
+  // 不再因为“没找到 15-220 字的整体单元”而丢掉整段。
+  if (slice.noWholeUnit && (slice.keyText || '').length < 240) return null
   const name = looksLikeNoise(scene.name) || UI_NAME_RE.test(scene.name) ? '' : scene.name
   return {
     at,
@@ -545,8 +547,11 @@ export function digestScene(
       : scene.speakers.slice(0, 3),
     topics: slice.topics.slice(0, 6),
     entities: slice.entities.slice(0, 6),
-    // v10.94：gist 优先取达标整体单元（一个完整的推文/消息/段落）
-    gist: slice.wholeUnit?.text ?? slice.keyText ?? slice.keyLine ?? scene.gist,
+    // v10.94：gist 优先取达标整体单元；v18.10 长文场景取更完整的 keyText
+    gist:
+      (slice.keyText || '').length > (slice.wholeUnit?.text || '').length
+        ? slice.keyText
+        : slice.wholeUnit?.text ?? slice.keyText ?? slice.keyLine ?? scene.gist,
     mood: summary.mood,
   }
 }
@@ -581,7 +586,9 @@ export function ingestObserved(
     return { keep: false, reason: '这一幕没有切出可采信的内容（未通过 NLP 切片），不记' }
   }
   // v10.94 整元收录：constrain 时整屏找不到完整度达标的整体单元 → 宁可漏记不错记
-  if (slice.noWholeUnit) {
+  // v18.10：长文/长段落例外 —— keyText 已经足够长时，保留这段上下文（最多 800 字），
+  // 不再只截一个 15-220 字的“整体单元”，否则用户会看到截图里一大段、识海只剩一句。
+  if (slice.noWholeUnit && (slice.keyText || '').length < 240) {
     return { keep: false, reason: '整屏没有完整度达标的整体单元（no-whole-unit），宁缺毋滥不记' }
   }
 
@@ -614,7 +621,11 @@ export function ingestObserved(
   const wu = slice.wholeUnit
   const cutList = wu ? wu.words : (slice.regionWords ?? slice.words)
   const cut = cutList.length ? `（切出：${cutList.slice(0, 5).join('、')}）` : ''
-  const key = wu ? wu.text : slice.keyText || slice.keyLine
+  // v18.10：keyText 比“单个整体单元”更长时优先 keyText，保留长文上下文
+  const key =
+    (slice.keyText || '').length > (wu?.text || '').length
+      ? slice.keyText
+      : wu?.text || slice.keyText || slice.keyLine
   let content: string
   if (wu && wu.speaker) {
     content = `屏幕上的对话里，${wu.speaker}说到「${key}」${cut}。`
