@@ -838,12 +838,12 @@ export function RobotPage() {
                       <p className="bot-insight-note">为什么像噪声：{m.insight.noiseReason}</p>
                     )}
                     {m.insight.writingValue && <p className="bot-insight-write">✍️ 写作可用：{m.insight.writingValue}</p>}
-                    <p className="bot-insight-provenance">只读取了这条识海摘要（由本机截图 OCR 生成）；截图只在本机预览，没有上传。</p>
+                    <p className="bot-insight-provenance">AI 只读取了这条文字摘录（{m.content.length} 字）；截图只在本机预览，没有上传。</p>
                   </div>
                 )}
                 {m.insight ? (
                   <details className="bot-raw-slice">
-                    <summary>原始切片（供核对）</summary>
+                    <summary>原始切片（{m.content.length} 字，供核对）</summary>
                     <p className="bot-mem-text">{m.content}</p>
                   </details>
                 ) : (
