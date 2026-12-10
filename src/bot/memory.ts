@@ -12,8 +12,8 @@
  */
 
 import type { MemoryItem, MemoryLayer, MemorySource, RecallHit } from './types'
-import { sliceScreenText } from './nlpSlice'
-import type { SliceLineGeom } from './nlpSlice'
+import { sliceScreenText, MAX_KEYTEXT_CHARS } from './nlpSlice'
+import type { SliceBlock, SliceLineGeom } from './nlpSlice'
 
 /* ------------------------------ 容量护栏 ------------------------------ */
 export const CAPACITY: Record<MemoryLayer, number> = {
@@ -535,7 +535,7 @@ export function digestScene(
   // v10.94 整元收录：constrain 时整屏找不到完整度达标的整体单元 → 不产摘要
   // v18.10：如果 keyText 已经是一段足够长的完整上下文（文章/长段落），
   // 不再因为“没找到 15-220 字的整体单元”而丢掉整段。
-  if (slice.noWholeUnit && (slice.keyText || '').length < 240) return null
+  if (slice.noWholeUnit && (slice.keyText || '').length < 240 && slice.blocks.length <= 1) return null
   const name = looksLikeNoise(scene.name) || UI_NAME_RE.test(scene.name) ? '' : scene.name
   return {
     at,
@@ -556,6 +556,45 @@ export function digestScene(
         .sort((a, b) => String(b).length - String(a).length)[0] as string,
     mood: summary.mood,
   }
+}
+
+/** v18.13：会话列表/导航块（时间戳密集/短行/导航词）→ 不记 */
+function looksLikeUiListBlock(text: string): boolean {
+  const lines = String(text || '').split(/\n+/).map(l => l.trim()).filter(Boolean)
+  if (!lines.length) return false
+  const times = lines.filter(l => /\b\d{1,2}:\d{2}\b/.test(l)).length
+  const nav = lines.filter(l => /(文件传输助手|公众号|群公告|订阅号|通讯录|搜索|首页|市集)/.test(l)).length
+  if (times >= 1 && (times >= Math.ceil(lines.length * 0.35) || lines.length <= 2)) return true
+  if (nav >= 1 && lines.every(l => l.length <= 32) && lines.length >= 2) return true
+  return false
+}
+
+/** v18.13：窗口 chrome 高置信过滤（避免把导出/分享/标签栏当成内容） */
+function looksLikeChromeBlock(text: string): boolean {
+  const lines = String(text || '').split(/\n+/).map(l => l.trim()).filter(Boolean)
+  if (!lines.length) return false
+  const ui = lines.filter(l => /(发布模板|导出|分享|搜索|发送|通讯录|收藏|赞过|关注|粉丝|获赞|笔记|评论|首页|市集|登录|设置|管理后台|文件传输助手)/.test(l)).length
+  const longLines = lines.filter(l => l.length >= 30).length
+  return ui >= 2 && longLines === 0
+}
+
+/** v18.13：识别左侧会话列表后，把右侧同窗口的多条消息块合并成一个会话 */
+function mergeChatConversation(blocks: SliceBlock[], listX: number[]): SliceBlock[] {
+  if (!listX.length || blocks.length < 2) return blocks
+  const anchorX = Math.min(...listX)
+  const right = blocks.filter(b => typeof b.x === 'number' && (b.x as number) > anchorX + 80)
+  if (right.length < 2) return blocks
+  const text = right.map(b => b.text).join('\n').slice(0, MAX_KEYTEXT_CHARS)
+  const merged: SliceBlock = {
+    text,
+    start: Math.min(...right.map(b => b.start)),
+    end: Math.max(...right.map(b => b.end)),
+    score: Math.min(1, 0.25 + text.length / 1200),
+    words: [...new Set(right.flatMap(b => b.words))].slice(0, 12),
+    ...(right[0].x !== undefined ? { x: right[0].x } : {}),
+    ...(right[0].y !== undefined ? { y: right[0].y } : {}),
+  }
+  return [...blocks.filter(b => !right.includes(b)), merged].sort((a, b) => a.start - b.start)
 }
 
 export function ingestObserved(
@@ -590,7 +629,7 @@ export function ingestObserved(
   // v10.94 整元收录：constrain 时整屏找不到完整度达标的整体单元 → 宁可漏记不错记
   // v18.10：长文/长段落例外 —— keyText 已经足够长时，保留这段上下文（最多 800 字），
   // 不再只截一个 15-220 字的“整体单元”，否则用户会看到截图里一大段、识海只剩一句。
-  if (slice.noWholeUnit && (slice.keyText || '').length < 240) {
+  if (slice.noWholeUnit && (slice.keyText || '').length < 240 && slice.blocks.length <= 1) {
     return { keep: false, reason: '整屏没有完整度达标的整体单元（no-whole-unit），宁缺毋滥不记' }
   }
 
@@ -604,7 +643,12 @@ export function ingestObserved(
   const rawBlocks = slice.blocks.length
     ? slice.blocks
     : [{ text: fallbackKey, start: 0, end: 0, score: slice.score, words: slice.regionWords ?? slice.words }]
-  const blocks = rawBlocks.filter(b => (b.text || '').trim().length >= 8)
+  const candidateBlocks = rawBlocks.filter(b => (b.text || '').trim().length >= 8)
+  const uiListX = candidateBlocks
+    .filter(b => looksLikeUiListBlock(b.text) && typeof b.x === 'number')
+    .map(b => b.x as number)
+  let blocks = candidateBlocks.filter(b => !looksLikeUiListBlock(b.text) && !looksLikeChromeBlock(b.text))
+  blocks = mergeChatConversation(blocks, uiListX)
   const memoriesOut: MemoryItem[] = []
   const sliceTags = [...slice.persons, ...slice.entities, ...slice.topics]
   for (const b of blocks) {

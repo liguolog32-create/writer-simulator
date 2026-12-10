@@ -21,6 +21,15 @@ export interface SliceBlock {
   score: number
   speaker?: string
   words: string[]
+  /** v18.13：块几何，供 UI 列表过滤与同窗口会话合并 */
+  x?: number
+  y?: number
+}
+
+/** v18.13：文档章节标题（1. 定位 / 二、结构 / ## 标题）——即使间距不大也强制断块 */
+export function isSectionHeadingLine(line: string): boolean {
+  const t = String(line || '').trim()
+  return /^(?:#{1,6}\s+|\d{1,3}[.、]\s*[一-龥A-Za-z]|[一二三四五六七八九十]{1,3}[、.]\s*[一-龥])/.test(t)
 }
 
 export interface SliceResult {
@@ -671,7 +680,31 @@ export function sliceScreenText(
   // v18.11：独立内容块。用户实测：一个页面同时显示多张卡片/多栏文章，
   // 直接把整屏拼成 fullText 会把完全无关的内容揉成一条记忆。
   // 切块依据（有哪个用哪个）：版面 region 变化、垂直大间距、feed 元数据行分隔。
-  const ordered = validEntries.slice().sort((a, b) => a.ri - b.ri)
+  // v18.13：按 OCR 行的 x 起点先聚成列/窗口，再按列内 y 排序；
+  // 解决同一屏多个窗口/分栏文字行交错、被揉在一起的问题。
+  const columnOf = new Map<number, number>()
+  const columnX: number[] = []
+  if (lines) {
+    let lastX = -Infinity
+    let cid = -1
+    for (const p of [...validEntries].sort((a, b) => (lines[a.ri]?.x || 0) - (lines[b.ri]?.x || 0))) {
+      const x = lines[p.ri]?.x || 0
+      if (cid < 0 || x - lastX > 160) {
+        cid++
+        columnX.push(x)
+      }
+      columnOf.set(p.ri, cid)
+      lastX = x
+    }
+  }
+  const ordered = validEntries.slice().sort((a, b) => {
+    const ca = columnOf.get(a.ri) ?? 0
+    const cb = columnOf.get(b.ri) ?? 0
+    if (ca !== cb) return ca - cb
+    const ya = lines ? lines[a.ri]?.y || 0 : 0
+    const yb = lines ? lines[b.ri]?.y || 0 : 0
+    return ya - yb || a.ri - b.ri
+  })
   const heights = lines
     ? ordered
         .map(p => lines[p.ri]?.h || 0)
@@ -693,6 +726,9 @@ export function sliceScreenText(
       .slice(0, MAX_KEYTEXT_CHARS)
     if (txt.trim()) {
       const words = rankByCount(curBlock.flatMap(p => p.words), MAX_WORDS)
+      const geo = lines ? (curBlock.map(p => lines[p.ri]).filter(Boolean) as SliceLineGeom[]) : []
+      const x = geo.length ? Math.min(...geo.map(g => g.x)) : undefined
+      const y = geo.length ? Math.min(...geo.map(g => g.y)) : undefined
       blocks.push({
         text: txt,
         start: curBlock[0].ri,
@@ -700,11 +736,23 @@ export function sliceScreenText(
         score: Math.min(1, 0.25 + txt.length / 1200),
         ...(unitSpeakerOf(txt) ? { speaker: unitSpeakerOf(txt)! } : {}),
         words,
+        ...(x !== undefined ? { x } : {}),
+        ...(y !== undefined ? { y } : {}),
       })
     }
     curBlock = []
   }
   for (const p of ordered) {
+    if (curBlock.length) {
+      const prev = curBlock[curBlock.length - 1]
+      // v18.13：章标题 / 列窗口变化强制断块
+      if (isSectionHeadingLine(p.line) && !isSectionHeadingLine(prev.line)) pushBlock()
+    }
+    if (curBlock.length) {
+      const prev = curBlock[curBlock.length - 1]
+      const columnBreak = columnOf.size > 0 && columnOf.get(p.ri) !== columnOf.get(prev.ri)
+      if (columnBreak) pushBlock()
+    }
     if (curBlock.length) {
       const prev = curBlock[curBlock.length - 1]
       const regionBreak = Boolean(regions && regionOf(p.ri) !== regionOf(prev.ri))
