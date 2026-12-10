@@ -79,6 +79,47 @@ function formatObsAt(at: string): string {
   return new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
+/** v18.10：把本机 OCR 帧缩成小预览图（只在 React 内存里，不入 AppState/localStorage、不上传） */
+interface ShotPreview {
+  url: string
+  width: number
+  height: number
+  at: string
+}
+
+function imageDataToPreview(image: ImageData, maxEdge = 900): { url: string; width: number; height: number } {
+  const scale = Math.min(1, maxEdge / Math.max(1, image.width, image.height))
+  const w = Math.max(1, Math.round(image.width * scale))
+  const h = Math.max(1, Math.round(image.height * scale))
+  const src = document.createElement('canvas')
+  src.width = image.width
+  src.height = image.height
+  const sctx = src.getContext('2d')
+  if (!sctx) throw new Error('无法创建截图预览源画布')
+  sctx.putImageData(image, 0, 0)
+  const out = document.createElement('canvas')
+  out.width = w
+  out.height = h
+  const ctx = out.getContext('2d')
+  if (!ctx) throw new Error('无法创建截图预览画布')
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(src, 0, 0, w, h)
+  return { url: out.toDataURL('image/jpeg', 0.82), width: image.width, height: image.height }
+}
+
+/** 本机截图预览：只在这个浏览器标签页的内存里，刷新/关页即消失 */
+function MemoryShot({ shot }: { shot?: ShotPreview }) {
+  if (!shot) return null
+  return (
+    <details className="bot-shot">
+      <summary>查看本机截图（仅本机内存，刷新即消失）</summary>
+      <img src={shot.url} alt="本机观察截图" loading="lazy" />
+      <p>截图源：{shot.width} × {shot.height} 像素 · {formatObsAt(shot.at)} · 不保存、不上传</p>
+    </details>
+  )
+}
+
 export function RobotPage() {
   const { state, dispatch } = useApp()
   const bot: BotState = state.bot ?? EMPTY_BOT
@@ -102,6 +143,9 @@ export function RobotPage() {
   })
   /** v18.9：捕获源分辨率，便于确认不是把一个小窗口截糊了 */
   const [captureInfo, setCaptureInfo] = useState(() => getCaptureInfo())
+  /** v18.10：本机截图预览（仅内存；用于核对 OCR 输入是否清晰） */
+  const [latestFrame, setLatestFrame] = useState<ShotPreview | null>(null)
+  const [shots, setShots] = useState<Record<string, ShotPreview>>({})
   /** v18.9：识海 AI 语义解读的逐条忙碌态 / 批量进度 */
   const [insightBusy, setInsightBusy] = useState<Record<string, boolean>>({})
   const [insightBatch, setInsightBatch] = useState(false)
@@ -347,7 +391,15 @@ export function RobotPage() {
         setObsState(s)
         obsLabelRef.current = s === 'on' ? '正在观察' : ''
       },
-      onText: (text, summary, source, lines) => {
+      onFrame: (image, meta) => {
+        try {
+          const p = imageDataToPreview(image, 1280)
+          setLatestFrame({ ...p, at: meta.at })
+        } catch {
+          /* 预览失败不影响观察 */
+        }
+      },
+      onText: (text, summary, source, lines, image) => {
         // v10.93 DOM 桥：有新鲜 DOM 区块且行数可对齐时，用 DOM 分区替代 OCR 几何聚类；
         // 否则 domRegions=null，切片自动回退 lines 聚类 / 无几何路径。
         const domBlocks = getFreshDomBlocks()
@@ -393,6 +445,22 @@ export function RobotPage() {
           memories: [...cur.memories, newMemory],
           value: claimRes.hit ? claimRes.state : (cur.value ?? claimRes.state),
         })
+        // v18.10：新卡片的本机截图预览（仅内存；供核对 OCR 前画面是否清晰）
+        if (newMemory && image) {
+          window.setTimeout(() => {
+            try {
+              const p = imageDataToPreview(image, 900)
+              setShots(prev => {
+                const next = { ...prev, [newMemory.id]: { ...p, at: new Date().toISOString() } }
+                const keys = Object.keys(next)
+                if (keys.length > 24) delete next[keys[0]]
+                return next
+              })
+            } catch {
+              /* 预览失败不影响观察 */
+            }
+          }, 0)
+        }
         // v18.9：新卡片一出现就自动语义解读（只发转述摘要；不阻塞观察循环）
         if (cur.autoInsight !== false && newMemory) {
           window.setTimeout(() => autoInsightRef.current(newMemory), 400)
@@ -744,7 +812,7 @@ export function RobotPage() {
         </p>
         <p className="bot-hint">最近新增 {newSlicedCount} 条</p>
         <p className="bot-hint bot-insight-privacy">
-          🧠 智能解读只发送识海里的**转述摘要**（不含截图/OCR 原文）；点每条记忆的「读懂」可单独解读，批量每次最多 20 条。
+          🧠 截图只在本机 OCR 后即丢弃；AI 智能解读只接收文字转述摘要。新卡片点「查看本机截图」可核对 OCR 前画面；旧卡片没有留存图片。
         </p>
         <div className="bot-mem-list">
           {sortedMemories.map(m => (
@@ -770,7 +838,7 @@ export function RobotPage() {
                       <p className="bot-insight-note">为什么像噪声：{m.insight.noiseReason}</p>
                     )}
                     {m.insight.writingValue && <p className="bot-insight-write">✍️ 写作可用：{m.insight.writingValue}</p>}
-                    <p className="bot-insight-provenance">只读取了这条识海摘要，没有读取截图/OCR 原文。</p>
+                    <p className="bot-insight-provenance">只读取了这条识海摘要（由本机截图 OCR 生成）；截图只在本机预览，没有上传。</p>
                   </div>
                 )}
                 {m.insight ? (
@@ -781,6 +849,7 @@ export function RobotPage() {
                 ) : (
                   <p className="bot-mem-text">{m.content}</p>
                 )}
+                <MemoryShot shot={shots[m.id]} />
                 <p className="bot-mem-meta">
                   <span className="bot-chip">{LAYER_LABEL[m.layer]}</span>
                   <span className="bot-chip bot-chip-src">{SOURCE_LABEL[m.source]}</span>
@@ -1126,6 +1195,16 @@ export function RobotPage() {
                 ? ' · 已按高分辨率捕获'
                 : ''}
           </p>
+        )}
+        {latestFrame && (
+          <details className="bot-frame-preview">
+            <summary>查看最近一次 OCR 输入画面（本机，不上传）</summary>
+            <img src={latestFrame.url} alt="最近一次 OCR 输入画面" loading="lazy" />
+            <p>
+              最近一帧：{latestFrame.width} × {latestFrame.height} 像素 · {formatObsAt(latestFrame.at)} ·
+              只在本机内存显示，不保存、不上传。
+            </p>
+          </details>
         )}
 
         <div className="bot-privacy-row">

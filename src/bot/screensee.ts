@@ -343,8 +343,11 @@ export type ObserveState = 'off' | 'requesting' | 'on' | 'error'
 export interface ObserveOptions {
   /** 采样间隔 ms，默认 1500 */
   sampleMs?: number
-  /** 认出一段文字（原文，仅本机）；v10.92：第 4 参带每行几何（供版面区域感知切片） */
-  onText?: (text: string, summary: LocalSummary, source: string, lines?: OcrLine[]) => void
+  /** 认出一段文字（原文，仅本机）；v10.92：第 4 参带每行几何（供版面区域感知切片）；
+   *  v18.10：第 5 参带本机截图（ImageData，仅内存，供 UI 预览；绝不入 AppState/上传） */
+  onText?: (text: string, summary: LocalSummary, source: string, lines?: OcrLine[], image?: ImageData) => void
+  /** v18.10：每次真正送 OCR 的帧（仅本机内存，供“观察画面预览”调试清晰度） */
+  onFrame?: (image: ImageData, meta: { at: string; width: number; height: number }) => void
   onError?: (e: unknown) => void
   onStateChange?: (s: ObserveState) => void
 }
@@ -554,6 +557,12 @@ async function tick(
     s.prevHash = hash
     s.lastOcrAt = Date.now()
 
+    // v18.10：把真正送 OCR 的帧交给 UI 做本机预览（不保存、不上传）
+    try {
+      opts.onFrame?.(image, { at: new Date().toISOString(), width: image.width, height: image.height })
+    } catch {
+      /* 预览失败不影响 OCR */
+    }
     const { text, confidence, meanWordConf, keptRatio, lines } = await recognizeText(image)
     if (!text) return
     const summary = summarizeLocally(text)
@@ -570,7 +579,7 @@ async function tick(
       text,
       source: s.stream.getVideoTracks()[0]?.label || '屏幕',
     })
-    opts.onText?.(text, summary, s.stream.getVideoTracks()[0]?.label || '屏幕', lines)
+    opts.onText?.(text, summary, s.stream.getVideoTracks()[0]?.label || '屏幕', lines, image)
   } catch (e) {
     // 单帧失败不终止整个观察（可能只是切了个全屏动画）
     opts.onError?.(e)
